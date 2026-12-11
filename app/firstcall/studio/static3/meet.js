@@ -119,7 +119,7 @@ PAINT.meet = () => {
       const refs = lines.filter(l => l.trim().startsWith('[참고]'));
       const body = lines.filter(l => !l.trim().startsWith('[참고]')).join('\n');
       return h('div', {class: 'mbub ' + (m.role === 'user' ? 'me' : 'ai')}, body ? h('div', {html: rich(body)}) : null,
-        chatFiles(S.meetingId, S.bundle, m.files),
+        chatFiles(S.meetingId, S.bundle, m.files), pickButtons(m, S.bundle),
         refs.length ? h('span', {class: 'ref'}, refs.join(' ')) : null,
         m.working ? h('span', {class: 'did run'}, '말씀하신 일을 하는 중이에요…') : null,
         (m.done || []).length ? h('span', {class: 'did'}, m.done.map(x => h('span', null, x))) : null,
@@ -130,6 +130,7 @@ PAINT.meet = () => {
       : '아래에 말씀하시면 회의가 시작돼요. 주제·날짜를 정하면 오른쪽 계획에 넣고, \'12/9 거 제작 들어가자\'처럼 말씀하신 편만 만들어요.'),
     mt && mt.busy ? h('div', {class: 'mbub sys'}, '답을 쓰는 중이에요…') : null]);
   if (changed && (atBottom || S.meetScroll !== S.meetingId)) { R.chat.scrollTop = R.chat.scrollHeight; S.meetScroll = S.meetingId; }
+  if (changed) autoPick(S.bundle, msgs);   // 0.7.3: 후보가 다 만들어지면 고르기 화면으로 바로
   R.sayBtn.disabled = !!(mt && mt.busy);
   R.picBtn.disabled = !S.meetingId || !!(mt && mt.busy);
   R.picRef.classList.toggle('hide', !S.picRef);

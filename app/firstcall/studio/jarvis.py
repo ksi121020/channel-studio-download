@@ -25,12 +25,15 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from .. import look as LK
 from .. import media
 from .. import motion
 from .. import profile as profmod
 from .. import qa
 from .. import render2
+from .. import sfx
 from ..director import WEB_TEMPLATES
+from . import edits as E
 from . import footclip as FC
 from . import meeting as M
 from . import production as P
@@ -64,8 +67,12 @@ AGENT_HOW = (
     "- 대본까지 확정한 편이 여러 개 쌓였는데 대표님이 다음 일을 묻거나 일정 이야기를 하면 '확정한 N편을 전부 제작할까요?' 하고 묻는다. "
     "'한번에 해'라고 하면 편마다 produce 를 낸다.\n"
     "- 확정하지 않은 주제·대본은 절대 만들지 않는다. 확정했는지 애매하면 묻는다.\n"
-    "- 이미 만들고 있거나 다 만든 영상을 고쳐 달라고 하면(자막·말·화면·목소리·빠르기·썸네일·사진 넣기) fix 로 그 영상에 넘긴다. "
-    "request 에는 대표님 말을 그대로, 장면 번호·시간이 있으면 같이 적는다.\n"
+    "- 이미 만들고 있거나 다 만든 영상을 고쳐 달라고 하면 fix 로 그 영상에 넘긴다. 고칠 수 있는 것: 자막 말·화면 글자, 장면 빼기·순서 "
+    "바꾸기, 장면 화면(그림·움직이는 틀), 붙인 사진·영상 넣기, 목소리 바꾸기·다시 읽기·예전 목소리로, 빠르기, 배경음악 바꾸기·빼기·크기, "
+    "대표님 영상 원래 소리 크기·끄기, 효과음 크기·빼기, 자막 크기·글자색·강조색·높이, 썸네일. request 에는 대표님 말을 그대로, "
+    "장면 번호·시간이 있으면 같이 적는다. 어느 영상인지 모르면 묻는다.\n"
+    "- 0.7.3: '이렇게 해 줘'처럼 바람만 말한 것(더 젊은 목소리, 신나는 음악, 자막 크게 등)은 프로그램이 후보를 3개쯤 실제로 만들어 "
+    "고르기 화면으로 보여 드리고, 대표님이 고르면 그때 영상을 다시 만든다. 그러니 '바꿨어요'가 아니라 '후보를 만들어 보여 드릴게요'라고 말한다.\n"
     "- 제작을 멈추라고 하면 stop, 이어서 하라고 하면 resume.\n"
     "- 대표님이 사진·영상을 붙이면 보고 말한다. 영상은 처음부터 끝까지 고루 뽑은 장면(괄호 안은 시각)으로 보고, "
     "무엇이 나오는지(동작·장소·몇 초쯤 무엇) 정확히 말한다. 장면 몇 장만 보고 짐작한 것은 짐작이라고 말한다.\n"
@@ -73,8 +80,9 @@ AGENT_HOW = (
     "나오는 동작·장면에 맞게 쓴다. 특정 장면에 넣으라고 하면 use_file 로 넣는다(file 은 붙인 파일 이름 그대로, scene 은 1부터, "
     "영상이면 start 에 몇 초부터인지, 사진을 썸네일로 넣으면 \"thumb\": true). 영상 넣기는 그 편의 장면(연출안)이 생긴 뒤에 된다.\n"
     "- 이 채널 목소리를 아직 안 골랐으면 제작이 목소리 단계 앞에서 기다린다(지금 상황의 [목소리]를 본다). 제작을 시키거나 이어서 하라고 "
-    "할 때 목소리가 없으면 그 사실을 먼저 말한다. 대표님이 원하는 목소리를 말하면 voice 로 정한다(want 에 바라는 목소리를 적는다: "
-    "성별·나이·말투·분위기). 대표님이 정하지 않았으면 추천 하나와 함께 묻는다. 정하지 않은 목소리를 '○○ 목소리로 만들어요'라고 말하지 않는다.\n"
+    "할 때 목소리가 없으면 그 사실을 먼저 말한다. 대표님이 이 채널 목소리를 정하거나 바꾸자고 하면 voice 를 낸다(want 에 바라는 목소리: "
+    "성별·나이·말투·분위기, 한 영상만 말하면 video 도). 프로그램이 후보 3개를 실제로 읽혀 고르기 화면으로 보여 드린다. 대표님이 고르기 "
+    "전에는 목소리가 정해진 게 아니다. 정하지 않은 목소리를 '○○ 목소리로 만들어요'라고 말하지 않는다.\n"
     "- 그림을 그려 보여 달라고 하면 picture.\n"
     "- 채널 방향(누구에게·무엇을·말투·올리는 주기·하지 않을 것)이 새로 정해지면 remember 를 낸다. 방향서는 안 보이는 곳에 남는다.\n"
     "- 할 일은 답 맨 끝에 한 번만 <actions>[…]</actions> 로 적는다(JSON 배열). 할 일이 없으면 적지 않는다. 이 표시는 대표님께 설명하지 않는다.\n"
@@ -89,7 +97,7 @@ AGENT_HOW = (
     '  {"do":"stop","video":"P20261207-02"}   {"do":"resume","video":"P20261207-02"}\n'
     '  {"do":"use_file","file":"chat/1207_0412_ab12cd.jpg","video":"P20261207-02","scene":3}\n'
     '  {"do":"use_file","file":"chat/1211_101500_ab12cd.mp4","video":"P20261211-01","scene":3,"start":12.5}\n'
-    '  {"do":"voice","want":"밝고 친근한 20~30대 여자 목소리, 브이로그 말투"}\n'
+    '  {"do":"voice","want":"밝고 친근한 20~30대 여자 목소리, 브이로그 말투"}   {"do":"voice","want":"지금보다 젊게","video":"P20261211-01"}\n'
     '  {"do":"picture","text":"그릴 그림 설명"}\n'
     '  {"do":"remember"}\n'
 )
@@ -105,8 +113,7 @@ RECOVER_SCHEMA: dict[str, Any] = _obj({
 })
 VID_FRAMES = (0.05, 0.23, 0.41, 0.59, 0.77, 0.95)       # 0.7.2 붙인 영상에서 뽑는 장면(처음부터 끝까지 고루 6장)
 VOICE_WAIT = ("⚠ 이 채널 목소리를 아직 안 골라서 영상이 목소리 단계 앞에서 기다려요. '밝은 여자 목소리로 해'처럼 말씀해 주시면 "
-              "바로 정하고 이어서 만들어요(묶음 설정 › 목소리 오디션에서 들어 보고 골라도 돼요)")
-VOICE_PICK_SCHEMA: dict[str, Any] = _obj({"id": _S, "why": _S})
+              "후보 3개를 들려 드려요. 고르시면 바로 이어서 만들어요")
 
 # ---------------------------------------------------------------------- 0.6.4 회의방을 더 똑똑하게
 MEETING_CHARS = 150_000         # 회의방이 기억하는 대화 길이(글자). 예전엔 최근 40마디만 봤다
@@ -161,38 +168,72 @@ def _num(n: Any) -> str:
         return "-"
 
 
+PICK_KINDS = ["voice", "music", "music_level", "orig_level", "sfx_level", "caption", "scene"]
 FIX_SCHEMA: dict[str, Any] = _obj({
-    "reply": {"type": "string", "description": "대표님께 할 말. 무엇을 어떻게 고치는지 해요체로 두세 문장. 물어볼 게 있으면 질문 하나"},
+    "note": {"type": "string", "description": "대표님께 따로 드릴 말: 물어볼 것 하나, 또는 못 하는 까닭·주의. 한 일·할 일은 쓰지 "
+                                              "않는다(프로그램이 실제로 한 일을 따로 적는다). 없으면 빈 글자"},
+    "ask": {"type": "boolean", "description": "뜻이 분명하지 않아 아무것도 고치지 않고 note 에 질문만 할 때 true"},
     "lines": {"type": "array", "description": "말(자막)·화면 글자를 바꿀 장면. 바꾸지 않는 칸은 빈 글자",
               "items": _obj({"scene": {"type": "integer"}, "say": _S, "show": _S})},
-    "scenes": {"type": "array", "description": "화면(연출)을 바꿀 장면. 바꾸지 않는 칸은 빈 글자·빈 목록",
+    "scenes": {"type": "array", "description": "화면(연출)을 정확히 말씀하신 대로 바꿀 장면. 바꾸지 않는 칸은 빈 글자·빈 목록",
                "items": _obj({"scene": {"type": "integer"}, "visual": _S, "motion": _S, "title": _S, "items": _strs(),
                               "number": _S, "camera": _S, "image_prompt": _S})},
     "files": {"type": "array", "description": "붙인 사진·영상을 넣을 곳. scene 은 장면 번호(1부터), 사진을 썸네일로 넣으면 0. "
                                              "영상이면 start 에 몇 초부터 틀지(사진이면 0)",
               "items": _obj({"file": _S, "scene": {"type": "integer"}, "start": {"type": "number"}})},
-    "voice_redo": {"type": "boolean", "description": "목소리를 새로 녹음할지(높낮이·발음·말투가 문제일 때)"},
-    "voice_note": {"type": "string", "description": "목소리를 새로 녹음할 때 바라는 점(없으면 빈 글자)"},
-    "speed": {"type": "number", "description": "읽는 빠르기를 바꿀 때 새 값(0.8~1.4). 그대로면 0"},
+    "drop": {"type": "array", "items": {"type": "integer"}, "description": "뺄 장면 번호(1부터). 없으면 빈 목록"},
+    "order": {"type": "array", "items": {"type": "integer"},
+              "description": "장면 순서를 바꿀 때만: 남는 장면 번호를 새 차례대로 빠짐없이 모두(예: 5장면에서 2번과 3번을 바꾸면 "
+                             "[1,3,2,4,5], 3번을 맨 앞으로면 [3,1,2,4,5]). 순서를 안 바꾸면 빈 목록"},
+    "voice_redo": {"type": "boolean", "description": "같은 목소리로 다시 읽기만 할 때(발음이 뭉개졌다·끊겼다). 목소리(사람)는 그대로다"},
+    "voice_back": {"type": "boolean", "description": "'아까 목소리로·예전 목소리로 돌려 줘'처럼 바로 전에 쓰던 목소리로 되돌릴 때"},
+    "speed": {"type": "number", "description": "읽는 빠르기를 정확한 값으로 바꿀 때 새 값(0.8~1.4). 그대로면 0"},
     "thumb_text": {"type": "string", "description": "썸네일 글을 바꿔 달라고 했을 때 바라는 점(없으면 빈 글자)"},
-    "ask": {"type": "boolean", "description": "뜻이 분명하지 않아 고치지 않고 질문만 할 때 true"},
+    "music": {"type": "string", "enum": ["", "off", "on"], "description": "배경음악을 빼라(off)·다시 넣어라(on). 그대로면 빈 글자"},
+    "music_track": {"type": "string", "description": "대표님이 곡을 정확히 골라 말했을 때 그 곡의 파일 이름(곡 목록 그대로). 아니면 빈 글자"},
+    "orig": {"type": "string", "enum": ["", "off", "on"],
+             "description": "대표님이 찍은 영상의 원래 소리를 끄라(off)·다시 켜라(on). 그대로면 빈 글자"},
+    "sfx": {"type": "string", "enum": ["", "off", "on"], "description": "효과음을 빼라(off)·다시 넣어라(on). 그대로면 빈 글자"},
+    "caption": _obj({"color": {"type": "string", "description": "자막 글자색을 정확히 말했을 때 #RRGGBB(예: 노란색 #FFD400). 아니면 빈 글자"},
+                     "hl": {"type": "string", "description": "강조 글자색을 정확히 말했을 때 #RRGGBB. 아니면 빈 글자"}}),
+    "picks": {"type": "array",
+              "description": "대표님이 '이렇게 해 줘'라고 바람만 말해서 프로그램이 후보를 몇 개 만들어 보여 드리고 대표님이 골라야 하는 것. "
+                             "목소리 바꾸기·배경음악 바꾸기·소리 크기·자막 크기·색·높이·한 장면 화면 바꾸기",
+              "items": _obj({"kind": {"type": "string", "enum": PICK_KINDS},
+                             "want": {"type": "string", "description": "바라는 점을 대표님 말 그대로 짧게"},
+                             "scene": {"type": "integer", "description": "장면 번호(1부터). 영상 전체면 0"},
+                             "dir": {"type": "string", "enum": ["", "up", "down"],
+                                     "description": "크게·높게·위로·젊게는 up, 작게·낮게·아래로·성숙하게는 down, 상관없으면 빈 글자"},
+                             "aspect": {"type": "string", "enum": ["", "size", "color", "place"],
+                                        "description": "자막이면 크기(size)·색(color)·높이(place). 자막이 아니면 빈 글자"}})},
+    "keep": {"type": "boolean", "description": "대표님이 '앞으로도·계속·항상·다음 영상도'라고 해서 자막·소리 모양을 채널 기본값으로도 정할 때"},
+    "cant": {"type": "array", "items": _S, "description": "말씀하신 것 가운데 이 프로그램이 못 하는 것(짧게). 없으면 빈 목록"},
 })
 
 FIX_HOW = (
-    "너는 영상 편집 담당이다. 대표님이 이 영상을 어떻게 고칠지 말씀하신다. 말씀대로 고칠 것만 골라 틀에 맞게 적는다.\n"
-    "- 말씀하지 않은 곳은 건드리지 않는다. 장면 번호는 1부터.\n"
-    "- 자막(말)을 고치라고 하면 lines 에 그 장면의 새 말 전체(say)를 쓴다. 말이 바뀌면 그 장면 목소리는 프로그램이 새로 읽는다. "
-    "화면 글자(큰 글자)만 바꾸면 show 만 쓴다.\n"
-    "- 화면(연출)을 바꾸라고 하면 scenes 에 바꿀 칸만 쓴다. visual 은 image(사진·그림)나 motion(움직이는 틀). "
-    "motion 은 다음 가운데 하나: {templates}. camera 는 {cameras}. 화면 글자에서 강조할 말은 *별표*로 감싼다. "
-    "새 AI 그림이 필요하면 visual=image 와 image_prompt(영어, 글자 없는 실사 사진 묘사)를 쓴다.\n"
-    "- 대표님이 붙인 사진을 장면이나 썸네일에 넣으라고 하면 files 에 파일 이름 그대로 적는다(썸네일은 scene 0).\n"
-    "- 대표님이 붙인 영상을 장면에 넣으라고 하면 files 에 영상 파일 이름과 장면 번호, start(몇 초부터)를 적는다. "
-    "이미 대표님 영상이 들어간 장면에서 다른 구간을 보여 달라고 하면 그 영상 파일과 새 start 를 적는다.\n"
-    "- 목소리 높낮이·발음·말투가 이상하다고 하면 voice_redo=true 와 voice_note. 빠르기를 바꾸라고 하면 speed.\n"
-    "- 썸네일 글을 바꾸라고 하면 thumb_text 에 바라는 점을 쓴다.\n"
-    "- 뜻이 분명하지 않으면 아무것도 고치지 말고 ask=true 와 reply 에 질문 하나.\n"
-    "- reply 는 해요체로 짧게. 무엇을 어떻게 바꾸는지 말한다. 법·규정을 이유로 막지 않는다.\n"
+    "너는 영상 편집 담당이다. 대표님이 이 영상을 어떻게 고칠지 말씀하신다. 말씀을 아래 틀로 옮긴다. 프로그램이 그대로 실행하고, "
+    "실제로 한 일은 프로그램이 대표님께 따로 알린다. 그러니 너는 할 수 있는 일을 빠짐없이 틀에 적고, 할 수 없는 일은 cant 에 적는다.\n"
+    "- 말씀하지 않은 곳은 건드리지 않는다. 장면 번호는 1부터, 지금 장면 번호 그대로.\n"
+    "- 고를 게 없는 일(답이 하나)은 바로 하는 칸에: 자막 말 바꾸기(lines: 그 장면의 새 말 전체를 say 에. 화면 글자만이면 show), "
+    "장면 빼기(drop), 순서 바꾸기(order), 정확히 말한 화면(scenes), 붙인 사진·영상 넣기(files), 배경음악 빼기·넣기(music), "
+    "곡 이름을 정확히 고른 배경음악(music_track), 원래 소리 끄기·켜기(orig), 효과음 빼기·넣기(sfx), 정확히 말한 자막 색(caption), "
+    "정확한 빠르기 값(speed), 썸네일 글(thumb_text), 예전 목소리로 되돌리기(voice_back), 같은 목소리로 다시 읽기(voice_redo).\n"
+    "- 고를 게 있는 일(바람만 말함)은 picks 에: 목소리를 바꾸자(더 젊게·남자 목소리로·차분하게 → voice, dir 는 높낮이), "
+    "배경음악을 바꾸자(신나는 걸로·다른 곡 → music), 배경음악·원래 소리·효과음을 크게·작게(music_level·orig_level·sfx_level, "
+    "dir), 자막을 크게·작게·눈에 띄게·위로(caption, aspect·dir), 한 장면 화면을 바꾸자(더 눈에 띄게·다른 그림으로 → scene, "
+    "scene 번호). 프로그램이 후보를 3개쯤 실제로 만들어 대표님께 들려 드리고 보여 드린다. 대표님이 고르면 그때 영상을 다시 만든다.\n"
+    "- 목소리를 '더 젊게·밝게·남자로'처럼 바꾸자는 말은 voice_redo 가 아니다(voice_redo 는 같은 사람 목소리로 다시 읽을 뿐이라 "
+    "젊어지지 않는다). 반드시 picks 의 voice 로.\n"
+    "- 순서를 바꾸면 order 에 남는 장면을 빠짐없이 모두 적는다. 장면을 빼면서 순서도 바꾸면 drop 과 order 를 같이(order 에는 뺀 장면을 안 쓴다).\n"
+    "- 화면(연출)을 정확히 말하면 scenes 에. visual 은 image(사진·그림)나 motion(움직이는 틀). motion 은 다음 가운데 하나: {templates}. "
+    "camera 는 {cameras}. 화면 글자에서 강조할 말은 *별표*로. 새 AI 그림이 필요하면 visual=image 와 image_prompt(영어, 글자 없는 실사 사진).\n"
+    "- 대표님이 붙인 사진을 장면이나 썸네일에 넣으라고 하면 files 에 파일 이름 그대로(썸네일은 scene 0). 붙인 영상을 장면에 넣으라고 "
+    "하면 영상 파일 이름과 장면 번호, start(몇 초부터). 이미 대표님 영상이 들어간 장면에서 다른 구간을 보여 달라고 하면 그 영상 파일과 새 start.\n"
+    "- 대표님이 '앞으로도·계속·다음 영상도'라고 하면 keep=true.\n"
+    "- 이 프로그램이 못 하는 일(예: 자막 글꼴 바꾸기, 영상 속 사람 지우기, 화면 확대·자르기, 다른 사람 영상 편집)은 하는 척하지 말고 "
+    "cant 에 짧게 적는다.\n"
+    "- 뜻이 분명하지 않으면 아무것도 고치지 말고 ask=true 와 note 에 질문 하나.\n"
+    "- note 는 해요체로 짧게. 한 일·할 일은 쓰지 않는다. 법·규정을 이유로 막지 않는다.\n"
 )
 
 
@@ -756,8 +797,9 @@ class JarvisMixin:
                 elif do == "fix":
                     pid = self._video_of(a)
                     files = [f for f in last_files if f.get("file") in json.dumps(a, ensure_ascii=False)] or last_files
-                    self.fix_video(pid, str(a.get("request") or ""), files=self._copy_files(mid, pid, files), source="회의방")
-                    out.append(f"🛠 '{self._title(pid)}' 고치기를 시작했어요(편집실 대화에도 남아요)")
+                    self.fix_video(pid, str(a.get("request") or ""), files=self._copy_files(mid, pid, files), source="회의방",
+                                   mid=mid)
+                    out.append(f"🛠 '{self._title(pid)}' 고치기를 시작했어요. 고친 결과는 여기와 편집실에 같이 남아요")
                 elif do == "stop":
                     pid = self._video_of(a)
                     self.pause_video(pid, "회의방에서 멈추라고 하셨어요")
@@ -772,7 +814,8 @@ class JarvisMixin:
                 elif do == "use_file":
                     out.append(self._use_file(mid, a, last_files))
                 elif do == "voice":
-                    out.append(self._voice_pick(str(a.get("want") or a.get("text") or "").strip(), job))
+                    out.append(self._voice_choose_start(mid, str(a.get("want") or a.get("text") or "").strip(),
+                                                        str(a.get("video") or "")))
                 elif do == "picture":
                     text = " ".join(str(a.get("text") or "").split())
                     if text:
@@ -797,46 +840,23 @@ class JarvisMixin:
             return ""
         return VOICE_WAIT
 
-    def _voice_pick(self, want: str, job: Job | None = None) -> str:
-        """회의방에서 '밝은 여자 목소리로 해' → 일레븐랩스 한국어 목소리(대표님이 담아 둔 목소리 포함) 가운데 가장 맞는 것으로 정한다.
-        정하면 목소리 단계 앞에서 기다리던 영상이 이어서 만들어진다(0.7.2)."""
+    def _voice_choose_start(self, mid: str, want: str, video: str = "") -> str:
+        """0.7.3 회의방 '목소리 바꿔/밝은 여자 목소리로 해': 후보 3개를 실제로 읽혀서 고르기 화면으로(대표님이 들어 보고 고른다).
+        고르시면 그 목소리로 정하고, 목소리 단계 앞에서 기다리던 영상은 이어서, 이미 만든 영상은 새 목소리로 다시 만든다."""
         if not self.auto_allowed():  # type: ignore[attr-defined]
             raise StudioError("이 묶음은 설정 화면에서 목소리를 정해요.")
         if not want:
             raise StudioError("어떤 목소리로 할지 말씀해 주세요(예: 밝은 20대 여자 목소리).")
-        if job is not None:
-            job.step(note="목소리를 고르는 중이에요")
-        lib = self.voice_library("elevenlabs")  # type: ignore[attr-defined]
-        if not lib.get("has_key"):
-            raise StudioError(str(lib.get("note") or "일레븐랩스 키가 없어서 목소리를 정하지 못했어요."))
-        cands = [dict(x, mine=True) for x in lib.get("mine") or []][:30] + list(lib.get("items") or [])[:30]
-        if not cands:
-            raise StudioError("고를 수 있는 목소리를 찾지 못했어요. 묶음 설정의 목소리 오디션에서 골라 주세요.")
-        rows = [f"{c['id']} · {c.get('name', '')} · {'내가 담아 둔 목소리' if c.get('mine') else '공유 목소리'} · "
-                f"{c.get('gender', '')} · {c.get('age', '')} · {c.get('accent', '')} · {c.get('use_case', '')} · "
-                f"{str(c.get('desc') or '')[:120]}" for c in cands]
-        direction = M.direction_text((self.state.direction() or {}).get("body"))  # type: ignore[attr-defined]
-        app = self.app(job) if job is not None else self.app()  # type: ignore[attr-defined]
-        pick = app.brain.ask_json(
-            "너는 유튜브 채널 목소리 감독이다. 대표님이 바라는 목소리에 가장 맞는 목소리 하나를 목록에서 고른다. 한국어를 자연스럽게 "
-            "읽는 목소리를 고르고, 성별·나이·말투가 바람과 다르면 고르지 않는다. 대표님이 담아 둔 목소리(복제 목소리 포함)가 바람에 맞으면 "
-            "그것을 먼저 고른다. id 는 목록의 id 그대로, why 는 해요체 한 문장.",
-            f"[대표님이 바라는 목소리]\n{want}\n\n[채널 방향]\n{direction[:1500]}\n\n[목소리 목록: id · 이름 · 종류 · 성별 · 나이 · 억양 · 쓰임 · 설명]\n"
-            + "\n".join(rows), VOICE_PICK_SCHEMA, effort="low")
-        cand = next((c for c in cands if c["id"] == str(pick.get("id") or "").strip()), None)
-        if cand is None:
-            raise StudioError("바라시는 목소리와 맞는 것을 고르지 못했어요. 묶음 설정의 목소리 오디션에서 들어 보고 골라 주세요.")
-        try:
-            res = self.voice_use(cand)  # type: ignore[attr-defined]
-        except StudioError:
-            raise
-        except Exception as e:
-            raise StudioError(f"목소리를 정하지 못했어요({str(e)[:120]})") from e
-        self._cache.pop("auto", None)  # type: ignore[attr-defined]
-        self.wake()  # type: ignore[attr-defined]
-        why = str(pick.get("why") or "").strip().rstrip(".。 ")
-        return (f"🎙 목소리를 '{res.get('label') or cand.get('name', '')}'(으)로 정했어요" + (f" — {why}" if why else "")
-                + ". 목소리 단계 앞에서 기다리던 영상은 이어서 만들어요(들어 보고 바꾸려면 묶음 설정 › 목소리 오디션)")
+        targets = None
+        if video:
+            try:
+                targets = [self._video_of({"video": video})]
+            except StudioError:
+                targets = None
+        k = self.pick_start(mid, "voice", want, None, "", "", targets, "회의방", "")  # type: ignore[attr-defined]
+        n = len(k.get("targets") or [])
+        return ("🎧 목소리 후보 3개를 만드는 중이에요. 다 되면 고르는 화면을 열어 드려요. 고르시면 그 목소리로 정하고"
+                + (f", 이미 만든 영상 {n}편도 새 목소리로 다시 만들어요" if n else ", 기다리던 영상을 이어서 만들어요"))
 
     def _last_files(self, mid: str) -> list[dict[str, Any]]:
         for m in reversed((self.state.meeting(mid) or {}).get("messages") or []):  # type: ignore[attr-defined]
@@ -1158,10 +1178,15 @@ class JarvisMixin:
 
     # ================================================================== 영상 고치기 대화(편집실·회의방 같이)
     def fix_video(self, pid: str, text: str, files: list[dict[str, Any]] | None = None, scene: int | None = None,
-                  source: str = "편집실") -> dict[str, Any]:
-        """영상 고치기: 대표님 말(과 붙인 사진)을 알아듣고 말·화면·목소리·빠르기·썸네일·사진 넣기를 한 번에 한다.
+                  source: str = "편집실", mid: str = "") -> dict[str, Any]:
+        """영상 고치기: 대표님 말(과 붙인 사진·영상)을 알아듣고 한 번에 고친다.
 
-        Claude 가 고칠 것을 정하는 일은 대화 칸(chat)에서, 실제 영상 다시 만들기는 늘 하던 제작 작업으로 넘긴다."""
+        0.7.3(2026-12-11 대표님: "대화창에 원하는 거 넣으면 그냥 다 되게, 고를 게 있으면 3개쯤 보고 듣고 고르게"):
+        - 바로 하는 것: 자막 말, 장면 빼기·순서, 정확히 말한 화면, 사진·영상 넣기, 배경음악·원래 소리·효과음 빼기·넣기,
+          곡 이름을 고른 배경음악, 정확히 말한 자막 색, 빠르기, 썸네일 글, 예전 목소리로 되돌리기, 같은 목소리로 다시 읽기.
+        - 고르는 것: 목소리·배경음악 바꾸기, 소리 크기, 자막 크기·색·높이, 한 장면 화면 → 후보를 만들어 고르기 화면으로.
+        - 답은 프로그램이 실제로 한 일만 적는다(예전엔 Claude 가 '더 젊은 톤으로 다시 녹음할게요'라고 해 놓고 같은 목소리였다).
+        회의방에서 말했으면(mid) 결과를 회의방에도 붙인다."""
         p = self.state.project(pid)  # type: ignore[attr-defined]
         if not p:
             raise StudioError("영상 카드를 찾지 못했어요.")
@@ -1184,26 +1209,44 @@ class JarvisMixin:
             q["chat_busy"] = True
         self.state.update_project(pid, add)  # type: ignore[attr-defined]
 
-        def say(msg: str, role: str = "assistant") -> None:
+        def say(msg: str, role: str = "assistant", **extra: Any) -> None:
             def put(q: dict[str, Any]) -> None:
-                q.setdefault("chat", []).append({"role": role, "text": msg, "at": now_iso()})
+                q.setdefault("chat", []).append({"role": role, "text": msg, "at": now_iso(), **extra})
                 q["chat"] = q["chat"][-CHAT_KEEP:]
             self.state.update_project(pid, put)  # type: ignore[attr-defined]
+            if mid:                                  # 회의방에서 말씀하셨으면 회의방에도 결과를
+                self._meeting_say_line(mid, f"[{self._title(pid)}] " + msg, **extra)  # type: ignore[attr-defined]
 
         def run(job: Job) -> None:
             try:
                 job.step(0.2, "말씀하신 걸 알아듣는 중이에요")
                 app = self.app(job)  # type: ignore[attr-defined]
                 plan = self._fix_plan(app, pid)
-                reply = str(plan.get("reply") or "").strip() or "알겠어요."
+                note = str(plan.get("note") or "").strip()
                 if plan.get("ask"):
-                    say(reply)
+                    say(note or str(plan.get("reply") or "").strip() or "어떻게 고칠지 한 번 더 말씀해 주세요.")
                     return
                 job.step(0.6, "고치는 중이에요")
-                done = self._fix_apply(pid, plan)
-                if not done:          # 0.6.3 보완: '바꿀게요'라고 답하고 실제로는 아무것도 안 바뀐 채 끝나지 않게
-                    done = ["⚠ 실제로 바뀐 것은 없어요. 어느 장면을 어떻게 고칠지 한 번 더 말씀해 주세요"]
-                say(reply + ("\n\n" + "\n".join(done) if done else ""))
+
+                def apply_now() -> None:
+                    extra: dict[str, Any] = {}
+                    done = self._fix_apply(pid, plan, app=app, source=source, mid=mid, extra=extra)
+                    cant = [" ".join(str(x).split())[:120] for x in plan.get("cant") or [] if str(x).strip()][:5]
+                    if cant:
+                        self._wish(pid, text, cant, source)
+                        done.append("⚠ 이건 아직 못 해요: " + " · ".join(cant) + " (바라신 것으로 적어 뒀어요)")
+                    if not done:      # 0.6.3 보완: '바꿀게요'라고 답하고 실제로는 아무것도 안 바뀐 채 끝나지 않게
+                        done = ["⚠ 실제로 바뀐 것은 없어요. 어느 장면을 어떻게 고칠지 한 번 더 말씀해 주세요"]
+                    say("\n".join(done) + (f"\n\n{note}" if note else ""), **extra)
+
+                busy = self.jobs.pending(ref=pid)  # type: ignore[attr-defined]
+                if busy is not None:
+                    # 0.7.3: 이 영상을 만드는 중이면 끝난 뒤에 고친다(만드는 작업이 끝날 때 연출안을 통째로 저장해서
+                    # 지금 고친 것이 덮어써진다)
+                    say("⏳ 이 영상은 지금 만드는 중이에요. 끝나면 바로 말씀하신 대로 고칠게요.")
+                    self._then(busy.id, apply_now, pid)
+                    return
+                apply_now()
             except Exception as e:
                 say(f"고치지 못했어요({str(e)[:200] or type(e).__name__}). 다시 말씀해 주세요.", "notice")
                 raise
@@ -1212,6 +1255,15 @@ class JarvisMixin:
 
         self.jobs.submit("fix", f"고치기: {self._title(pid)[:20]}", run, ref=f"chat:{pid}", lane="chat")  # type: ignore[attr-defined]
         return self.project_detail(pid)  # type: ignore[attr-defined]
+
+    def _wish(self, ref: str, text: str, cant: list[str], source: str) -> None:
+        """못 한 요청을 남긴다(data/studio/wishes.jsonl). 다음 판에서 무엇을 만들지 고를 때 본다."""
+        try:
+            with (self.state.dir / "wishes.jsonl").open("a", encoding="utf-8") as f:  # type: ignore[attr-defined]
+                f.write(json.dumps({"at": now_iso(), "ref": ref, "from": source, "said": text[:400], "cant": cant},
+                                   ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     def _attached_name(self, pid: str, p: dict[str, Any], raw: str) -> str:
         """모델이 적은 붙인 사진 이름을 실제 파일(chat/…)로 맞춘다. 못 찾으면 ''.
@@ -1259,24 +1311,87 @@ class JarvisMixin:
                          + (f" · 항목 {ds.get('items')}" if ds.get("items") else "")
                          + (f" · 숫자 '{ds.get('number')}'" if ds.get("number") else "")
                          + (f" · 카메라 {ds.get('camera')}" if ds.get("camera") else ""))
+        # 0.7.3: 지금 자막·소리 모양과 목소리, 고를 수 있는 곡(정확히 고른 곡 이름을 알아듣게)
+        lk = LK.merged(app.cfg.get("video") or {}, d)
+        mix, cap = lk["mix"], lk["caption"]
+        voice_label = str((self.state.settings().get("auto") or {}).get("voice") or "")  # type: ignore[attr-defined]
+        music_now = str(((p.get("video") or {}).get("music") or {}).get("title") or mix.get("music_file") or "")
+        try:
+            songs = sfx.library(V.bgm_dir(app))
+        except Exception:
+            songs = []
         ctx = (f"[영상] {sc.get('title') or p.get('title')} ({p['id']}, {'가로 롱폼' if p.get('shape') == 'long' else '세로 쇼츠'})\n"
                f"지금 단계: {STAGE_TXT.get(current_stage(p), '')} · 목소리 {'있음, 빠르기 ' + str(v.get('speed')) + '배' if v else '아직 없음'}"
-               f" · 영상 {'있음' if p.get('video') else '아직 없음'} · 썸네일 후보 {len(th.get('items') or [])}개\n\n"
-               "[장면]\n" + "\n".join(lines))
+               f"{' (' + voice_label + ')' if voice_label else ''}"
+               f" · 영상 {'있음' if p.get('video') else '아직 없음'} · 썸네일 후보 {len(th.get('items') or [])}개\n"
+               f"[소리] 배경음악 {'꺼짐' if mix['music'] == 'off' else (music_now or '분위기로 고름')} · 배경음악 크기 {mix['music_db']:g}dB"
+               f" · 대표님 영상 원래 소리 {mix['orig']:g} · 효과음 {mix['sfx']:g}\n"
+               f"[자막] {LK.describe_caption(cap)}\n"
+               + ("[곡 목록(파일 이름 · 제목 · 분위기)]\n" + "\n".join(f"- {x['file']} · {x.get('title', '')} · {x.get('mood', '')}"
+                                                           for x in songs[:40]) + "\n" if songs else "")
+               + "\n[장면]\n" + "\n".join(lines))
         system = FIX_HOW.format(templates=", ".join(motion.TEMPLATES + WEB_TEMPLATES),
                                 cameras=", ".join(render2.CAMERAS)) + "\n\n" + ctx
         msgs = self._chat_messages(pid, p.get("chat") or [], "(이 영상을 고치려고 해요.)", limit=12, pictures=1)
         return app.brain.ask_json_msgs(system, msgs, FIX_SCHEMA, effort="medium")
 
-    def _fix_apply(self, pid: str, plan: dict[str, Any]) -> list[str]:
-        """정한 고칠 것을 실제로 한다. 무거운 일(다시 녹음·다시 만들기)은 제작 작업 하나로 넘긴다."""
+    def _fix_apply(self, pid: str, plan: dict[str, Any], app: Any = None, source: str = "편집실", mid: str = "",
+                   extra: dict[str, Any] | None = None) -> list[str]:
+        """정한 고칠 것을 실제로 한다. 무거운 일(다시 녹음·다시 만들기)은 제작 작업 하나로 넘기고,
+        고를 것(picks)은 그 작업이 끝난 뒤에 후보를 만든다. 돌려주는 값: 대표님께 보일 줄(실제로 한 일)."""
         p = self.state.project(pid) or {}  # type: ignore[attr-defined]
         n = len((p.get("script") or {}).get("scenes") or [])
         done: list[str] = []
+        extra = extra if extra is not None else {}
+        work = self.paths.output / pid  # type: ignore[attr-defined]
+
+        # 0) 장면 빼기·순서 바꾸기: 번호가 바뀌므로 맨 먼저 하고, 다른 칸의 장면 번호를 새 번호로 옮긴다
+        remap: dict[int, int] | None = None
+        restructured = False
+        drop = [int(x) for x in plan.get("drop") or [] if isinstance(x, (int, float))]
+        order = [int(x) for x in plan.get("order") or [] if isinstance(x, (int, float))]
+        if (drop or order) and n:
+            try:
+                out = E.order_from(n, drop, order)
+            except StudioError as e:
+                out = []
+                done.append(f"⚠ {e}")
+            if out:
+                if self.jobs.pending(ref=pid):  # type: ignore[attr-defined]
+                    done.append("⚠ 이 영상은 지금 만드는 중이라 장면을 빼거나 옮기지 못했어요. 끝난 뒤에 다시 말씀해 주세요")
+                else:
+                    cfg = (app.cfg if app is not None else self._cfg())  # type: ignore[attr-defined]
+                    vcfg = cfg.get("voice") or {}
+                    speed = P.speed_of(p, self.state.settings())  # type: ignore[attr-defined]
+                    gap = float(vcfg.get("gap_seconds", 0.22)) / max(0.5, speed)
+
+                    def put_order(q: dict[str, Any]) -> None:
+                        E.restructure(q, out, work, gap, P.LEAD_SECONDS, P.TAIL_SECONDS)
+                        if q.get("direction"):
+                            self._mark_changed(q)  # type: ignore[attr-defined]
+                    try:
+                        p = self.state.update_project(pid, put_order)  # type: ignore[attr-defined]
+                        remap = {old: new for new, old in enumerate(out)}
+                        restructured = True
+                        done.append("✓ " + E.describe_order(n, out))
+                        n = len(out)
+                    except StudioError as e:
+                        done.append(f"⚠ {e}")
+
+        def num(x: Any) -> int | None:
+            """틀에 적힌 장면 번호(1부터, 예전 번호) → 지금 번호(0부터). 뺀 장면이면 None."""
+            try:
+                i = int(x) - 1
+            except (TypeError, ValueError):
+                return None
+            if remap is not None:
+                return remap.get(i)
+            return i if 0 <= i < n else None
+
         lines = []
         for x in plan.get("lines") or []:
-            i = int(x.get("scene") or 0) - 1
-            if not 0 <= i < n:
+            i = num(x.get("scene"))
+            if i is None or not 0 <= i < n:
                 continue
             e: dict[str, Any] = {"i": i}
             if str(x.get("say") or "").strip():
@@ -1291,8 +1406,8 @@ class JarvisMixin:
         if p.get("direction"):
             d = p["direction"]
             for x in plan.get("scenes") or []:
-                i = int(x.get("scene") or 0) - 1
-                if not 0 <= i < len(d.get("scenes") or []):
+                i = num(x.get("scene"))
+                if i is None or not 0 <= i < len(d.get("scenes") or []):
                     continue
                 ch = {k: x[k] for k in ("visual", "motion", "title", "number", "camera", "image_prompt")
                       if str(x.get(k) or "").strip()}
@@ -1308,16 +1423,28 @@ class JarvisMixin:
                 def put(q: dict[str, Any], d: dict[str, Any] = d) -> None:
                     q["direction"] = d
                     self._mark_changed(q)  # type: ignore[attr-defined]
-                self.state.update_project(pid, put)  # type: ignore[attr-defined]
+                p = self.state.update_project(pid, put)  # type: ignore[attr-defined]
                 done.append("✓ 화면을 바꿨어요: " + ", ".join(f"{i + 1}번" for i in scene_ch))
-        # 2) 붙인 사진 넣기
+        # 2) 붙인 사진·영상 넣기
         for f in plan.get("files") or []:
             name = self._attached_name(pid, p, str(f.get("file") or ""))
             if not name:
                 done.append(f"⚠ 붙인 사진({str(f.get('file') or '')[:40]})을 찾지 못해서 넣지 못했어요. 사진을 다시 붙여 주세요")
                 continue
-            src = self.paths.output / pid / name  # type: ignore[attr-defined]
-            k = int(f.get("scene") or 0)
+            src = work / name
+            raw_k = int(f.get("scene") or 0)
+            if raw_k == 0 and not FC.is_video(name):
+                self._put_thumb(pid, src)
+                done.append("✓ 붙인 사진을 썸네일로 넣었어요")
+                continue
+            if raw_k == 0:
+                done.append("⚠ 붙인 영상을 몇 번 장면에 넣을지 말씀해 주세요")
+                continue
+            k0 = num(raw_k)
+            if k0 is None:
+                done.append(f"⚠ {raw_k}번 장면은 뺀 장면이라 붙인 파일을 넣지 않았어요")
+                continue
+            k = k0 + 1
             if FC.is_video(name):                       # 0.7.2: 붙인 영상을 장면에(몇 초부터)
                 try:
                     start = float(f.get("start") or 0)
@@ -1330,16 +1457,26 @@ class JarvisMixin:
                     continue
                 scene_ch.append(k - 1)
                 done.append(f"✓ 붙인 영상을 {k}번 장면에 {FC.clock(start)}부터 넣었어요")
-            elif k == 0:
-                self._put_thumb(pid, src)
-                done.append("✓ 붙인 사진을 썸네일로 넣었어요")
             elif p.get("direction") and 0 < k <= len(p["direction"].get("scenes") or []):
                 self._put_scene_picture(pid, k - 1, src, render=False)
                 scene_ch.append(k - 1)
                 done.append(f"✓ 붙인 사진을 {k}번 장면에 넣었어요")
-        # 3) 무거운 일 하나: 말 바꾸기 > 목소리 다시 > 빠르기 > 바뀐 장면 다시 만들기
+        # 3) 소리·자막 모양을 정확히 말씀하신 것(배경음악 빼기·넣기·곡, 원래 소리·효과음 끄기·켜기, 자막 색)
+        look_lines = self._fix_look(pid, plan, app)
+        done += look_lines
+        look_changed = bool(look_lines) and any(x.startswith("✓") for x in look_lines)
+        if look_changed:
+            if plan.get("keep"):
+                try:
+                    done.append(str(self.look_keep(pid, say=False).get("line") or ""))  # type: ignore[attr-defined]
+                except StudioError:
+                    pass
+            elif any(w in " ".join(look_lines) for w in ("자막", "효과음", "원래 소리", "배경음악 크기")):
+                extra["keep"] = {"pid": pid}
+        # 4) 무거운 일 하나: 말 바꾸기 > 예전 목소리 > 목소리 다시 > 빠르기 > 바뀐 장면 다시 만들기
         speed = float(plan.get("speed") or 0)
-        job = None
+        job: str | None = None
+        q = self.state.project(pid) or {}  # type: ignore[attr-defined]
         if lines:
             r = self.edit_lines(pid, lines)  # type: ignore[attr-defined]
             job = r.get("job") or ""
@@ -1347,29 +1484,170 @@ class JarvisMixin:
                         + (" — 바뀐 장면 목소리를 새로 읽고 영상까지 다시 만들어요" if job else ""))
             if not job:
                 self.resume_video(pid)
-        elif plan.get("voice_redo") and (self.state.project(pid) or {}).get("voice"):  # type: ignore[attr-defined]
-            had_video = bool((self.state.project(pid) or {}).get("video"))  # type: ignore[attr-defined]
-            j = self.run_stage(pid, "voice", feedback=str(plan.get("voice_note") or "목소리를 새로 녹음해 주세요"),  # type: ignore[attr-defined]
+        elif plan.get("voice_back"):
+            try:
+                done += self.voice_back([pid])  # type: ignore[attr-defined]
+            except StudioError as e:
+                done.append(f"⚠ {e}")
+            pend = self.jobs.pending(ref=pid)  # type: ignore[attr-defined]
+            job = pend.id if pend else None
+        elif plan.get("voice_redo") and q.get("voice"):
+            had_video = bool(q.get("video"))
+            j = self.run_stage(pid, "voice", feedback="같은 목소리로 다시 녹음",  # type: ignore[attr-defined]
                                mode="fresh", then="edit" if had_video else "")
             job = j.id
-            done.append("✓ 목소리를 새로 녹음하고 영상까지 다시 만들어요")
+            who = str((self.state.settings().get("auto") or {}).get("voice") or "").replace("일레븐랩스 ", "")  # type: ignore[attr-defined]
+            done.append(f"✓ 같은 목소리{f'({who})' if who else ''}로 다시 녹음하고 영상까지 다시 만들어요. "
+                        "다른 목소리로 바꾸시려면 '목소리 바꿔 줘'라고 해 주세요")
         elif 0.5 <= speed <= 2.0:
             r = self.set_speed(pid, speed)  # type: ignore[attr-defined]
             job = r.get("job") or ""
             done.append(f"✓ 빠르기를 {speed:g}배로 바꿔요")
-        elif (scene_ch or need_draw) and (self.state.project(pid) or {}).get("video"):  # type: ignore[attr-defined]
+        elif (scene_ch or need_draw or restructured or look_changed) and q.get("video"):
             if need_draw:
                 done.append("새 그림이 필요한 장면은 그림부터 그려요")
             job = self.rerender(pid).get("job") if not need_draw else self._draw_then_render(pid, need_draw)  # type: ignore[attr-defined]
             done.append("✓ 바뀐 장면만 다시 만들어요")
         elif need_draw:
             self._visual_job(pid, "고친 장면 그림 그리기", need_draw, draw=True)  # type: ignore[attr-defined]
-        # 4) 썸네일 글(무거운 일이 끝난 뒤에)
+        # 5) 썸네일 글(무거운 일이 끝난 뒤에) → 새 후보를 고르기로
         tt = str(plan.get("thumb_text") or "").strip()
         if tt:
-            self._after(job, lambda: self._visual_job(pid, "썸네일 고치기", None, draw=False, thumbs_only=tt))  # type: ignore[attr-defined]
-            done.append("✓ 썸네일 글도 말씀대로 다시 만들어요")
+            self._then(job, lambda: self._thumbs_then_pick(pid, tt, source, mid), pid)
+            done.append("✓ 썸네일 글도 말씀대로 다시 만들어요. 다 되면 고르는 화면을 열어 드려요")
+        # 6) 고를 것: 후보를 실제로 만들어 고르기 화면으로(무거운 일이 있으면 끝난 뒤에)
+        from .picks import KIND_KO
+        for x in (plan.get("picks") or [])[:3]:
+            kind = str(x.get("kind") or "")
+            if kind not in KIND_KO:
+                continue
+            raw = int(x.get("scene") or 0)
+            sc_i = num(raw) if raw > 0 else None
+            if raw > 0 and sc_i is None:
+                done.append(f"⚠ {raw}번 장면은 뺀 장면이라 {KIND_KO[kind]} 후보를 만들지 않았어요")
+                continue
+
+            def start(kind: str = kind, x: dict[str, Any] = x, sc_i: int | None = sc_i) -> None:
+                self.pick_start(pid, kind, str(x.get("want") or ""), sc_i, str(x.get("dir") or ""),  # type: ignore[attr-defined]
+                                str(x.get("aspect") or ""), [pid], source, mid)
+            if job:
+                self._then(job, start, pid)
+                done.append(f"🎧 {KIND_KO[kind]} 후보는 지금 작업이 끝나면 만들어서 고르는 화면을 열어 드려요")
+            else:
+                try:
+                    start()
+                    done.append(f"{'🎧' if kind in ('voice', 'music', 'music_level', 'orig_level', 'sfx_level') else '👀'} "
+                                f"{KIND_KO[kind]} 후보를 만드는 중이에요. 다 되면 고르는 화면을 열어 드려요")
+                except StudioError as e:
+                    done.append(f"⚠ {KIND_KO[kind]}: {e}")
         return done
+
+    def _fix_look(self, pid: str, plan: dict[str, Any], app: Any = None) -> list[str]:
+        """소리·자막을 정확히 말씀하신 대로(고를 게 없는 것). 연출안의 mix·caption 에 적는다."""
+        p = self.state.project(pid) or {}  # type: ignore[attr-defined]
+        d = p.get("direction")
+        want_any = any(str(plan.get(k) or "") for k in ("music", "music_track", "orig", "sfx")) or any(
+            str((plan.get("caption") or {}).get(k) or "") for k in ("color", "hl"))
+        if not want_any:
+            return []
+        if not isinstance(d, dict) or not d.get("scenes"):
+            return ["⚠ 장면(연출안)이 생긴 뒤에 소리·자막 모양을 바꿀 수 있어요"]
+        out: list[str] = []
+        cfg_video = ((app.cfg if app is not None else self._cfg()) or {}).get("video") or {}  # type: ignore[attr-defined]
+        base = LK.merged(cfg_video, None)["mix"]
+        mix: dict[str, Any] = {}
+        clear_scene_orig = False
+        if plan.get("music") == "off":
+            mix["music"] = "off"
+            out.append("✓ 배경음악을 뺐어요")
+        elif plan.get("music") == "on":
+            mix["music"] = "on"
+            out.append("✓ 배경음악을 다시 넣었어요")
+        track = str(plan.get("music_track") or "").strip()
+        if track:
+            try:
+                song = sfx.find_song(V.bgm_dir(app or self.app()), track)  # type: ignore[attr-defined]
+            except Exception:
+                song = None
+            if song:
+                mix.update(music="on", music_file=song["file"])
+                out.append(f"✓ 배경음악을 '{song.get('title') or song['file']}'(으)로 바꿨어요")
+            else:
+                out.append(f"⚠ '{track}' 곡을 곡 목록에서 찾지 못했어요. '배경음악 바꿔 줘'라고 하시면 후보를 들려 드려요")
+        if plan.get("orig") == "off":
+            if E.foot_scenes(d):
+                mix["orig"] = 0.0
+                clear_scene_orig = True
+                out.append("✓ 대표님 영상 원래 소리를 껐어요")
+            else:
+                out.append("⚠ 이 영상에는 대표님이 찍은 영상 장면이 없어요")
+        elif plan.get("orig") == "on":
+            if E.foot_scenes(d):
+                mix["orig"] = base["orig"] if base["orig"] > 0 else LK.ORIG_DEFAULT
+                clear_scene_orig = True
+                out.append("✓ 대표님 영상 원래 소리를 다시 켰어요")
+        if plan.get("sfx") == "off":
+            mix["sfx"] = 0.0
+            out.append("✓ 효과음을 뺐어요")
+        elif plan.get("sfx") == "on":
+            mix["sfx"] = base["sfx"] if base["sfx"] > 0 else LK.SFX_DEFAULT
+            out.append("✓ 효과음을 다시 넣었어요")
+        cap_in = plan.get("caption") or {}
+        cap: dict[str, Any] = {}
+        c = LK.clean_color(cap_in.get("color"))
+        if c:
+            cap["color"] = c
+            out.append(f"✓ 자막 글자색을 {LK.color_ko(c)}(으)로 바꿨어요")
+        hcol = LK.clean_color(cap_in.get("hl"))
+        if hcol:
+            cap["hl"] = hcol
+            out.append(f"✓ 자막 강조색을 {LK.color_ko(hcol)}(으)로 바꿨어요")
+        if mix or cap:
+            def put(q: dict[str, Any]) -> None:
+                dd = q["direction"]
+                if mix:
+                    E.set_mix(dd, mix)
+                if clear_scene_orig:
+                    E.set_scene_orig(dd, E.foot_scenes(dd), None)
+                if cap:
+                    E.set_caption(dd, cap)
+                self._mark_changed(q)  # type: ignore[attr-defined]
+            self.state.update_project(pid, put)  # type: ignore[attr-defined]
+        return out
+
+    def _thumbs_then_pick(self, pid: str, text: str, source: str, mid: str) -> None:
+        """썸네일 글을 고쳐 새 후보를 만든 뒤, 후보 가운데 고르는 화면을 연다."""
+        j = self._visual_job(pid, "썸네일 고치기", None, draw=False, thumbs_only=text)  # type: ignore[attr-defined]
+        self._then(j.id, lambda: self.pick_start(pid, "thumb", text, None, "", "", [pid], source, mid), pid)  # type: ignore[attr-defined]
+
+    def _then(self, job_id: str | None, fn: Any, pid: str = "") -> None:
+        """작업이 끝나면(이어서 시작한 작업까지) fn 을 한 번 한다. 못 하면 그 까닭을 편집실 대화에 남긴다."""
+        def tell(e: Exception) -> None:
+            if pid:
+                self._chat_say(pid, f"⚠ {e}")  # type: ignore[attr-defined]
+
+        if not job_id:
+            try:
+                fn()
+            except StudioError as e:
+                tell(e)
+            return
+
+        def wait() -> None:
+            end = time.time() + 3 * 3600
+            while time.time() < end:
+                busy = [j for j in self.jobs.public(1.0, limit=60)  # type: ignore[attr-defined]
+                        if j["id"] == job_id and j["status"] in ("queued", "running")]
+                if not busy and not (pid and self.jobs.pending(ref=pid)):  # type: ignore[attr-defined]
+                    break
+                time.sleep(1.5)
+            try:
+                fn()
+            except StudioError as e:
+                tell(e)
+            except Exception as e:                     # 화면에 남기고 넘어간다(다른 일은 막지 않는다)
+                tell(StudioError(str(e)[:160] or type(e).__name__))
+        threading.Thread(target=wait, daemon=True).start()
 
     def _draw_then_render(self, pid: str, scenes: list[int]) -> str:
         """새 그림이 필요한 장면을 그린 뒤 바뀐 장면만 다시 만든다."""

@@ -217,6 +217,9 @@ class EditRoomMixin:
                         nd["scenes"][i] = copy.deepcopy(sc)
                 if isinstance(d.get("footage"), dict):
                     nd["footage"] = copy.deepcopy(d["footage"])
+                for key in ("mix", "caption"):       # 0.7.3: 고른 소리·자막 모양은 그대로
+                    if isinstance(d.get(key), dict):
+                        nd[key] = copy.deepcopy(d[key])
                 changed = [i for i, (a, b) in enumerate(zip(d["scenes"], nd["scenes"]))
                            if {k: a.get(k) for k in V.EDITABLE} != {k: b.get(k) for k in V.EDITABLE}]
                 for i in changed:

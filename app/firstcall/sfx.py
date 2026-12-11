@@ -293,14 +293,28 @@ def _lively_start(x: np.ndarray, win: float = 0.5, max_skip: float = 20.0) -> in
     return 0
 
 
+def find_song(bgm_dir: Path | None, file: str) -> dict[str, Any] | None:
+    """곡 목록에서 파일 이름(또는 곡 제목)이 같은 곡(0.7.3 대표님이 고른 곡)."""
+    name = str(file or "").strip()
+    if not name:
+        return None
+    songs = library(bgm_dir)
+    hit = next((s for s in songs if s["file"] == name), None)
+    if hit is None:
+        low = name.lower()
+        hit = next((s for s in songs if str(s.get("title") or "").lower() == low), None)
+    return hit
+
+
 def music_bed(total: float, mood: str, key: str, bgm_dir: Path | None, drops: list[float],
-              level_db: float = -22.0, avoid: list[str] | None = None) -> tuple[np.ndarray, dict[str, Any]]:
+              level_db: float = -22.0, avoid: list[str] | None = None, prefer: str = "") -> tuple[np.ndarray, dict[str, Any]]:
     """영상 길이만큼의 배경음악(스테레오)과 그 곡 정보.
 
     곡은 소리 크기를 맞추고(level_db), 처음과 끝은 부드럽게, 반전 시각(drops)에는 잠깐 멈췄다 다시 나온다.
     목소리가 나올 때 줄이는 일은 마지막 합치기(ffmpeg)에서 한다.
+    prefer(0.7.3): 대표님이 고른 곡 파일. 목록에 있으면 분위기와 상관없이 그 곡을 쓴다.
     """
-    song = pick(bgm_dir, mood, key, avoid)
+    song = (find_song(bgm_dir, prefer) if prefer else None) or pick(bgm_dir, mood, key, avoid)
     info: dict[str, Any] = {"mood": mood}
     x: np.ndarray | None = None
     if song:

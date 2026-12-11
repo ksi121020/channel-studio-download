@@ -143,6 +143,9 @@ def ensure_direction(app: Any, p: dict[str, Any], feedback: str = "", force: boo
     nd = plan_direction(app, p["script"], shape_of(p), feedback, d if (d and feedback) else None, ms_notes)
     if d and d.get("shape", shape_of(p)) == shape_of(p):
         keep_inserted(d, nd, p["script"])
+    for key in ("mix", "caption"):               # 0.7.3: 대표님이 고른 소리·자막 모양은 연출을 다시 짜도 그대로
+        if isinstance((d or {}).get(key), dict):
+            nd[key] = copy.deepcopy(d[key])
     return nd
 
 

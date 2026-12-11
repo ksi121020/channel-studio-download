@@ -75,13 +75,13 @@ function fixChat(host, p, bid) {
     FIX.pid = p.id;
     FIX.list = h('div', {class: 'fxlist', 'aria-live': 'polite'});
     FIX.text = h('textarea', {rows: '2', 'aria-label': '이 영상 고치기',
-      placeholder: '이 영상을 어떻게 고칠지 말씀하세요 · 예: 3번 장면 자막 바꿔줘, 목소리 더 차분하게, 이 사진 5번 장면에 넣어줘, 썸네일 글 더 세게 (Enter 보내기)'});
+      placeholder: '이 영상을 어떻게 고칠지 말씀하세요 · 예: 목소리 더 젊게, 음악 신나는 걸로, 음악 작게, 3번 장면 빼줘, 2번이랑 3번 순서 바꿔, 자막 크게, 이 사진 5번 장면에 넣어줘 (Enter 보내기)'});
     FIX.box = attachBox(async () => p.id, () => bid, () => {});
     FIX.send = h('button', {type: 'button', class: 'send', 'aria-label': '보내기', onclick: () => fixSend(p, bid)}, '↑');
     FIX.text.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); fixSend(p, bid); } });
     FIX.sig = '';
     clear(host, h('div', {class: 'fxhd'}, h('b', null, '이 영상 고치기'),
-        h('span', {class: 'muted small'}, '자막·말·화면·목소리·빠르기·썸네일·사진 넣기를 여기에 말씀하세요. 회의방에서 말씀하셔도 돼요.')),
+        h('span', {class: 'muted small'}, '자막·장면 빼기·순서·화면·목소리·배경음악·소리 크기·자막 모양·빠르기·썸네일·사진 넣기를 여기에 말씀하세요. 고를 게 있으면 후보를 들려 드려요. 회의방에서 말씀하셔도 돼요.')),
       FIX.list, FIX.box.el, h('div', {class: 'cin'}, FIX.box.input, FIX.box.button, FIX.text, FIX.send));
   }
   const chat = p.chat || [];
@@ -92,10 +92,11 @@ function fixChat(host, p, bid) {
     const atBottom = FIX.list.scrollHeight - FIX.list.scrollTop - FIX.list.clientHeight < 60;
     clear(FIX.list, chat.length ? chat.map(m => h('div', {class: 'mbub ' + (m.role === 'user' ? 'me' : m.role === 'assistant' ? 'ai' : 'sys')},
         m.from && m.from !== '편집실' ? h('span', {class: 'from'}, m.from) : null,
-        h('div', {html: rich(m.text || '')}), chatFiles(p.id, bid, m.files)))
+        h('div', {html: rich(m.text || '')}), chatFiles(p.id, bid, m.files), pickButtons(m, bid)))
       : h('div', {class: 'mbub sys'}, '여기에 말씀하시면 이 영상만 고쳐요. 고친 장면만 다시 만들고, 말이 바뀌면 목소리도 대본 전체를 이어서 다시 읽어요.'),
       busy ? h('div', {class: 'mbub sys'}, '말씀하신 걸 고치는 중이에요…') : null);
     if (atBottom || chat.length < 3) FIX.list.scrollTop = FIX.list.scrollHeight;
+    autoPick(bid, chat);                 // 0.7.3: 후보가 다 만들어지면 고르기 화면으로 바로
   }
   FIX.send.disabled = busy;
 }

@@ -32,6 +32,7 @@ from .jobs import Events, Job, JobCancelled, JobRunner, usage_cost_usd
 from .editroom import EditRoomMixin
 from .footage import FootageMixin
 from .jarvis import EFFORTS, JarvisMixin, effort_of, looked_line
+from .picks import PickMixin
 from .plus import PlusMixin
 from . import thumbstyle as TS
 from . import viral as VR
@@ -97,7 +98,7 @@ def _hhmm(v: Any) -> str:
     return f"{int(m.group(1)):02d}:{m.group(2)}" if m and int(m.group(1)) <= 23 and int(m.group(2)) <= 59 else ""
 
 
-class Studio(JarvisMixin, PlusMixin, EditRoomMixin, FootageMixin):
+class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
     """묶음 하나의 작업실. 묶음마다 하나씩 만들어지고, 자료·기록·작업 줄이 서로 섞이지 않는다."""
 
     def __init__(self, root: Path | Paths | None = None, app_factory: Callable[[], Any] | None = None,
@@ -760,7 +761,10 @@ class Studio(JarvisMixin, PlusMixin, EditRoomMixin, FootageMixin):
             finally:
                 self.wake()          # 자동 제작이 다음 단계를 바로 보게
 
-        title = f"{STAGE_KO[stage]}: {p['title'][:22]}" if not then else f"빠르기 바꿔 다시 만들기: {p['title'][:18]}"
+        # 0.7.3: 목소리를 다시 녹음하는 작업이 '빠르기 바꿔 다시 만들기'로 보였다(빠르기를 안 바꿨는데)
+        title = (f"{STAGE_KO[stage]}: {p['title'][:22]}" if not then else
+                 f"목소리 다시 녹음하고 다시 만들기: {p['title'][:16]}" if feedback.strip() else
+                 f"빠르기 바꿔 다시 만들기: {p['title'][:18]}")
         return self.jobs.submit("stage", title, run, ref=pid)
 
     def approve_stage(self, pid: str, stage: str, ticks: dict[str, Any] | None = None,

@@ -29,6 +29,7 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
+from . import look as LK
 from . import media, motion, picfix, sfx, textfit
 from .render import VIDEO_EXT, Renderer
 from .script import plain, split_highlight
@@ -104,11 +105,14 @@ def norm_scene(plan: dict[str, Any] | None, scene: dict[str, Any], script: dict[
         except (TypeError, ValueError):
             out["clip_start"] = 0.0
         out["clip"] = clip
+        g = LK._num(p.get("orig_gain"))
+        if g is not None:                        # 0.7.3 이 장면만 원래 소리 크기(없으면 영상 전체 값)
+            out["orig_gain"] = round(min(LK.ORIG_MAX, max(0.0, g)), 3)
     return out
 
 
 # ---------------------------------------------------------------------- 0.7.2 대표님 영상
-FOOT_GAIN = 0.22          # 대표님 영상의 원래 소리(목소리·배경음악 아래로 작게)
+FOOT_GAIN = LK.ORIG_DEFAULT   # 대표님 영상의 원래 소리(목소리·배경음악 아래로 작게). 0.7.3: 영상·장면마다 바꿀 수 있다
 
 
 def grab_frame(path: Path, t: float, width: int = 0) -> Image.Image | None:
@@ -151,15 +155,19 @@ def mix_audio(voice: int, fx: int, bgm: int | None, orig: int | None, sfx_volume
     return af + "".join(mix) + f"amix=inputs={len(mix)}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]"
 
 
-def footage_sound(parts: list[tuple[float, float, Path, float]], total: float,
-                  gain: float = FOOT_GAIN) -> np.ndarray | None:
-    """영상 장면마다 대표님 영상의 원래 소리를 그 자리에 작게 깐다. parts: (장면 시작 초, 길이, 영상, 영상 몇 초부터)."""
+def footage_sound(parts: list[tuple[Any, ...]], total: float, gain: float = FOOT_GAIN) -> np.ndarray | None:
+    """영상 장면마다 대표님 영상의 원래 소리를 그 자리에 작게 깐다. parts: (장면 시작 초, 길이, 영상, 영상 몇 초부터[, 크기]).
+    0.7.3: 다섯째 값이 있으면 그 장면만 그 크기(0 이면 그 장면은 소리를 안 깐다)."""
     if not parts or total <= 0:
         return None
     n = int(total * sfx.SR)
     out = np.zeros((n, 2), dtype=np.float32)
     got = False
-    for t0, dur, clip, start in parts:
+    for part in parts:
+        t0, dur, clip, start = part[:4]
+        g = float(part[4]) if len(part) > 4 and part[4] is not None else gain
+        if g <= 0.0005:
+            continue
         cmd = [media.ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, start):.3f}",
                "-t", f"{max(0.05, dur):.3f}", "-i", str(clip), "-vn", "-f", "f32le", "-ac", "2", "-ar", str(sfx.SR), "-"]
         try:
@@ -177,9 +185,9 @@ def footage_sound(parts: list[tuple[float, float, Path, float]], total: float,
         i = int(max(0.0, t0) * sfx.SR)
         j = min(n, i + len(x))
         if j > i:
-            out[i:j] += x[: j - i]
+            out[i:j] += x[: j - i] * g
             got = True
-    return np.clip(out * gain, -1, 1) if got else None
+    return np.clip(out, -1, 1) if got else None
 
 
 # ---------------------------------------------------------------------- 바탕
@@ -472,6 +480,9 @@ class Renderer2(Renderer):
         self.sfx_volume = float(v.get("sfx_volume", 0.55))
         self.music_on = str(v.get("music", "auto")) != "off"
         self.music_db = float(v.get("music_db", -22))
+        self.music_file = ""                                  # 0.7.3 영상마다 고른 곡(없으면 분위기로 고른다)
+        self.orig_gain = FOOT_GAIN                            # 0.7.3 대표님 영상 원래 소리 크기
+        self._cfg_video = v
         s = self.look.s
         # 자막 자리: 쇼츠는 출처 표시(1192~1244) 아래에서 시작해 아래로 자란다(2줄이어도 출처와 안 겹친다).
         # 롱폼은 화면 아래 끝에서 위로 자란다.
@@ -481,10 +492,42 @@ class Renderer2(Renderer):
         else:
             self.cap_cx, self.cap_cy, self.cap_w, self.cap_size = self.W // 2, self.H - 150, 1500, 58
             self.cap_top = None
+        self.cap_base, self.cap_top_base, self.cap_lift = self.cap_size, self.cap_top, 0
+        self.cap_color: tuple[int, int, int] = (255, 255, 255)
+        self.cap_hl: tuple[int, int, int] | None = None      # None = 채널 강조색(테마)
+        self.look_now: dict[str, Any] = LK.merged(v, None)
+        self.apply_look(self.look_now)
         self._shade: Image.Image | None = None
         self._foot_size: dict[str, tuple[int, int]] = {}             # 0.7.2 대표님 영상 크기·뽑은 장면(한 번만)
         self._foot_raw: dict[tuple[str, float], Image.Image | None] = {}
         del s
+
+    # ------------------------------------------------------------------ 0.7.3 자막·소리 모양
+    def apply_look(self, lk: dict[str, Any]) -> None:
+        """자막(크기·색·높이)과 소리(배경음악·원래 소리·효과음) 값을 렌더러에 넣는다(look.merged 가 다듬은 값)."""
+        self.look_now = lk
+        cap, mix = lk["caption"], lk["mix"]
+        self.cap_size = max(20, int(round(self.cap_base * float(cap["scale"]))))
+        self.cap_color = LK.rgb(cap["color"])
+        self.cap_hl = LK.rgb(cap["hl"]) if cap.get("hl") else None
+        y = int(cap.get("y") or 0)
+        if self.cap_top_base is not None:                     # 쇼츠: 위쪽 기준 자리에서 옮긴다(화면 밖으로는 안 나가게)
+            self.cap_top = int(min(self.H - 120 - self.cap_size * 3, max(760, self.cap_top_base + y)))
+            self.cap_lift = 0
+        else:                                                 # 롱폼: 아래 끝에서 위로만 올린다
+            self.cap_lift = int(max(0, min(360, -y)))
+        self.music_on = str(self._cfg_video.get("music", "auto")) != "off" and mix["music"] != "off"
+        self.music_db = float(mix["music_db"])
+        self.music_file = str(mix.get("music_file") or "")
+        self.sfx_volume = float(mix["sfx"])
+        self.orig_gain = float(mix["orig"])
+
+    def cap_sig(self) -> list[Any] | None:
+        """자막 모양이 기본과 다르면 장면 조각 열쇠에 넣을 값(기본이면 None: 예전 조각을 그대로 쓴다)."""
+        cap = self.look_now["caption"]
+        return None if LK.caption_is_default(cap) else [self.cap_size, list(self.cap_color),
+                                                         list(self.cap_hl) if self.cap_hl else None,
+                                                         self.cap_top, self.cap_lift]
 
     # ------------------------------------------------------------------ 0.7.2 대표님 영상
     def foot_fit(self, clip: Path) -> str:
@@ -565,8 +608,8 @@ class Renderer2(Renderer):
         d = ImageDraw.Draw(lay)
         d.rounded_rectangle((0, 0, w - 1, size + 23), radius=(size + 24) // 2, fill=(0, 0, 0, 120))
         d.text((15, 10), text, font=f, fill=(235, 235, 235, 255))
-        if self.shape == "short":
-            pos = (72, 1192)
+        if self.shape == "short":                # 0.7.3: 자막을 위로 올렸으면 출처 표시도 자막 바로 위로
+            pos = (72, min(1192, int(self.cap_top or 1272) - 80))
         else:                                    # 롱폼: 두 줄 자막이 올라올 자리보다 위(내용 칸 아래)
             cap2 = int(self.cap_size * 1.26 * 2 + 2 * (max(5, int(self.cap_size * 0.11)) + 16))
             pos = (60, self.H - 56 - cap2 - 10 - lay.height)
@@ -638,20 +681,23 @@ class Renderer2(Renderer):
         img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         sh = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         ds, d = ImageDraw.Draw(sh), ImageDraw.Draw(img)
-        hl = self.look.c("highlight")
+        # 0.7.3: 자막 글자색·강조색(대표님이 고른 값). 어두운 글자는 흰 테두리로(어두운 화면에서도 읽히게)
+        hl = (*self.cap_hl, 255) if self.cap_hl else self.look.c("highlight")
+        fill = (*self.cap_color, 255)
+        dark = (0.2126 * fill[0] + 0.7152 * fill[1] + 0.0722 * fill[2]) / 255 < 0.35
+        edge = (255, 255, 255, 255) if dark else (0, 0, 0, 255)
         for i, sg in enumerate(segs):
             x = (w - widths[i]) / 2
             y = pad + i * lh - size * 0.08
             for seg, on in sg:
                 ds.text((x + 3, y + 6), seg, font=f, fill=(0, 0, 0, 170), stroke_width=stroke, stroke_fill=(0, 0, 0, 170))
-                d.text((x, y), seg, font=f, fill=hl if on else (255, 255, 255, 255), stroke_width=stroke,
-                       stroke_fill=(0, 0, 0, 255))
+                d.text((x, y), seg, font=f, fill=hl if on else fill, stroke_width=stroke, stroke_fill=edge)
                 x += textfit.text_width(f, seg)
         out = sh.filter(ImageFilter.GaussianBlur(5))
         out.alpha_composite(img)
         if self.cap_top is not None:
             return out, int(self.cap_cx - w / 2), int(self.cap_top)
-        return out, int(self.cap_cx - w / 2), int(self.H - 56 - h)
+        return out, int(self.cap_cx - w / 2), int(self.H - 56 - h - self.cap_lift)
 
     @staticmethod
     def _hl_line(line: str, keys: list[str]) -> list[tuple[str, bool]]:
@@ -831,6 +877,8 @@ class Renderer2(Renderer):
 
     def plans(self, script: dict[str, Any], direction: dict[str, Any] | None) -> list[dict[str, Any]]:
         scenes = script["scenes"]
+        if direction is not None:                  # 0.7.3: 이 영상에서 고친 자막·소리(없으면 채널 기본값)
+            self.apply_look(LK.merged(self._cfg_video, direction))
         raw = list((direction or {}).get("scenes") or [])
         has_foot = self.pick_footage("x") is not None
         out = [norm_scene(raw[i] if i < len(raw) else None, sc, script, i, has_foot) for i, sc in enumerate(scenes)]
@@ -864,7 +912,8 @@ class Renderer2(Renderer):
             "engine": ENGINE, "W": self.W, "H": self.H, "fps": self.fps, "crf": self.crf, "preset": self.preset,
             "theme": self.look.theme, "fonts": [p.name for p in (self.look.fonts.caption, self.look.fonts.title,
                                                                  self.look.fonts.punch, self.look.fonts.body)],
-            "plan": plan, "show": sc.get("show", ""), "i": i, "n": n, "evs": evs,
+            "plan": {k: v for k, v in plan.items() if k != "orig_gain"}, "show": sc.get("show", ""), "i": i, "n": n,
+            "evs": evs,
             "img": file_sig(work / plan["image"]) if plan.get("image") else "",
             "bd": file_sig(work / plan["_backdrop"]) if plan.get("_backdrop") else "",
             "src": [srcs[src_i].get("publisher") if isinstance(src_i, int) and 0 <= src_i < len(srcs) else "",
@@ -876,6 +925,9 @@ class Renderer2(Renderer):
             blob["clip"] = file_sig(work / plan["clip"])
         if plan.get("_bdclip"):
             blob["bdclip"] = file_sig(work / str(plan["_bdclip"][0]))
+        cap = self.cap_sig()
+        if cap is not None:                       # 0.7.3 자막 크기·색·높이를 바꿨으면 그 장면들을 새로 만든다
+            blob["cap"] = cap
         return hashlib.sha1(json.dumps(blob, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
     # ------------------------------------------------------------------ 미리 보기(연출안)
@@ -933,7 +985,7 @@ class Renderer2(Renderer):
         made, reused = [], []
         cues: list[tuple[float, str]] = []
         drops: list[float] = []
-        foot_audio: list[tuple[float, float, Path, float]] = []      # 0.7.2 대표님 영상의 원래 소리(작게)
+        foot_audio: list[tuple[Any, ...]] = []      # 0.7.2 대표님 영상의 원래 소리(작게) · 0.7.3 장면마다 크기
         done_frames = 0
         live = work / "live.jpg"
         last_live = [0.0]
@@ -946,7 +998,8 @@ class Renderer2(Renderer):
             scene = _Scene(self, script, plan, i, n, sevs, work)
             t0 = k0 / self.fps
             if scene.foot_user and scene.footage is not None:
-                foot_audio.append((t0, n / self.fps, scene.footage, scene.foot_start))
+                foot_audio.append((t0, n / self.fps, scene.footage, scene.foot_start,
+                                   plan.get("orig_gain", self.orig_gain)))
             if plan.get("sfx") and plan["sfx"] != "none":
                 cues.append((t0 if i else 0.02, plan["sfx"]))
             cues += [(t0 + a, b) for a, b in scene.cues if a < n / self.fps]
@@ -1060,7 +1113,7 @@ class Renderer2(Renderer):
 
     def _assemble(self, files: list[Path], total: float, n_frames: int, voice_wav: Path,
                   cues: list[tuple[float, str]], drops: list[float], mood: str, key: str,
-                  out_mp4: Path, foot_audio: list[tuple[float, float, Path, float]] | None = None) -> dict[str, Any]:
+                  out_mp4: Path, foot_audio: list[tuple[Any, ...]] | None = None) -> dict[str, Any]:
         fps = self.fps
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
@@ -1072,9 +1125,10 @@ class Renderer2(Renderer):
             music_info: dict[str, Any] = {}
             bgm_wav = None
             if self.music_on:
-                bed, music_info = sfx.music_bed(total, mood, key, self.bgm_dir, drops, self.music_db)
+                bed, music_info = sfx.music_bed(total, mood, key, self.bgm_dir, drops, self.music_db,
+                                                prefer=self.music_file)
                 bgm_wav = sfx.write_stereo(tdp / "bgm.wav", bed)
-            orig = footage_sound(foot_audio or [], total)
+            orig = footage_sound(foot_audio or [], total, self.orig_gain)
             orig_wav = sfx.write_stereo(tdp / "orig.wav", orig) if orig is not None else None
             cmd = [media.ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y",
                    "-f", "concat", "-safe", "0", "-i", str(lst),

@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterable
 
 from PIL import Image
 
+from .. import look as LK
 from .. import media, render2, sfx
 from ..script import plain
 from . import capture, timing
@@ -188,11 +189,13 @@ class WebRenderer(render2.Renderer2):
             words, exact = timing.word_times(plain(sc.get("say", "")), a, b, al, work / f"voice_{i:02d}.wav")
             aligned += 1 if exact else 0
             keys = render2.highlights(sc.get("show", ""), plan.get("title", ""))
+            # 0.7.3: 자막을 키우면 한 줄에 들어가는 글자 수를 그만큼 줄인다(작게 하면 늘린다)
+            scale = float(self.look_now["caption"]["scale"])
             if self.long:
                 # 0.6.3: 한 문장은 한 화면에(두 줄까지). 예전에는 한 줄 34자에서 잘려 다음 화면으로 넘어갔다
-                caps += timing.chunks(words, 32, 2, nxt, keys)
+                caps += timing.chunks(words, max(12, round(32 / scale)), 2, nxt, keys)
             else:
-                caps += timing.chunks(words, 13, 2, nxt, keys)
+                caps += timing.chunks(words, max(6, round(13 / scale)), 2, nxt, keys)
             tpl = self._tpl(plan)
             data: dict[str, Any] = {"title": plan.get("title", ""), "items": list(plan.get("items") or []),
                                     "number": plan.get("number", ""), "camera": plan.get("camera", "zoom_in")}
@@ -243,6 +246,7 @@ class WebRenderer(render2.Renderer2):
                 "brand": {"name": self.channel_name, "logo": self.logo.resolve().as_uri() if self.logo else "",
                           **self._contact()},
                 "disclosure": self.disclosure, "ai_mark": self.ai_mark,
+                "cap": dict(self.look_now["caption"]),     # 0.7.3 자막 크기·글자색·강조색·높이
                 "chapters": self.chapters(script, plans, out_sc, total) if self.long else [],
                 "today": korean_today(),
                 "aligned": aligned, "n_scenes": len(out_sc)}
@@ -302,6 +306,8 @@ class WebRenderer(render2.Renderer2):
                 "caps": caps, "chap": comp.get("chapters"), "theme": comp["theme"], "fonts": comp["fonts"],
                 "brand": comp["brand"], "disc": comp["disclosure"], "ai": comp["ai_mark"],
                 "dur": comp["dur"] if i == len(sc) - 1 else None}
+        if comp.get("cap") and not LK.caption_is_default(comp["cap"]):
+            blob["cap"] = comp["cap"]             # 0.7.3 자막 모양을 바꾼 영상만(예전 조각 열쇠는 그대로)
         return hashlib.sha1(json.dumps(blob, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
     def _encode_jpegs(self, frames: Iterable[bytes], n: int, out: Path) -> None:
@@ -347,13 +353,13 @@ class WebRenderer(render2.Renderer2):
         cues: list[tuple[float, str]] = []
         drops: list[float] = []
         todo: list[tuple[int, int, int, Path]] = []
-        foot_audio: list[tuple[float, float, Path, float]] = []      # 0.7.2 대표님 영상의 원래 소리(작게)
+        foot_audio: list[tuple[Any, ...]] = []      # 0.7.2 대표님 영상의 원래 소리(작게) · 0.7.3 장면마다 크기
         for i, (k0, k1) in enumerate(ranges):
             plan = plans[i]
             t0 = k0 / self.fps
             if plan.get("visual") == "footage" and plan.get("clip") and (work / str(plan["clip"])).exists():
                 foot_audio.append((t0, (k1 - k0) / self.fps, work / str(plan["clip"]),
-                                   float(plan.get("clip_start") or 0)))
+                                   float(plan.get("clip_start") or 0), plan.get("orig_gain", self.orig_gain)))
             fx = str(plan.get("sfx") or "none")
             if fx == "ding":                      # 음이 있는 소리는 쓰지 않는다(편집 규칙)
                 fx = "pop"
@@ -420,7 +426,7 @@ class WebRenderer(render2.Renderer2):
 
     def _assemble_web(self, files: list[Path], total: float, n_frames: int, voice_wav: Path,
                       cues: list[tuple[float, str]], drops: list[float], mood: str, key: str, out_mp4: Path,
-                      foot_audio: list[tuple[float, float, Path, float]] | None = None) -> dict[str, Any]:
+                      foot_audio: list[tuple[Any, ...]] | None = None) -> dict[str, Any]:
         fps = self.fps
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
@@ -430,9 +436,10 @@ class WebRenderer(render2.Renderer2):
             music_info: dict[str, Any] = {}
             bgm_wav = None
             if self.music_on:
-                bed, music_info = sfx.music_bed(total, mood, key, self.bgm_dir, drops, self.music_db)
+                bed, music_info = sfx.music_bed(total, mood, key, self.bgm_dir, drops, self.music_db,
+                                                prefer=self.music_file)
                 bgm_wav = sfx.write_stereo(tdp / "bgm.wav", bed)
-            orig = render2.footage_sound(foot_audio or [], total)
+            orig = render2.footage_sound(foot_audio or [], total, self.orig_gain)
             orig_wav = sfx.write_stereo(tdp / "orig.wav", orig) if orig is not None else None
             cmd = [media.ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst),
                    "-i", str(voice_wav), "-i", str(fx)]

@@ -467,11 +467,12 @@ function chatPaint() {
       const body = String(m.text || '').split('\n').filter(l => !l.trim().startsWith('[참고]')).join('\n');
       const last = i === msgs.length - 1;
       return h('div', {class: 'bub ai'}, h('span', {html: rich(body.length > 700 ? body.slice(0, 700) + '…' : body)}),
-        last && fresh && !busy ? applyBox(bid, lastUser.text) : null);
+        pickButtons(m, bid), last && fresh && !busy ? applyBox(bid, lastUser.text) : null);
     }) : h('div', {class: 'bub sys'}, row ? '불러오는 중이에요…' : '아직 이 채널 회의가 없어요. 아래에 말하면 새 회의방을 열고 바로 답해요.'),
     busy ? h('div', {class: 'bub sys'}, '답을 쓰는 중이에요…') : null,
     h('button', {type: 'button', class: 'btn sm ghost', style: 'align-self:center', onclick: () => { useBundle(bid); S.meetingId = C.mid || null; go('meet'); }}, '회의실에서 크게 보기')]);
   if (changed) R.cMsgs.scrollTop = R.cMsgs.scrollHeight;
+  if (changed) autoPick(bid, msgs);        // 0.7.3: 후보가 다 만들어지면 고르기 화면으로 바로
   R.cSend.disabled = busy;
 }
 function applyBox(bid, text) {

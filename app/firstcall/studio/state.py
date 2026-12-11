@@ -308,6 +308,14 @@ def clean_brand(value: dict[str, Any], current: dict[str, Any] | None) -> dict[s
     if "web_theme" in value:                     # 웹 모션그래픽 색(바탕 빛·강조색). 비우면 기본 파랑
         from ..webscene.render3 import clean_theme
         out["web_theme"] = {**(out.get("web_theme") or {}), **clean_theme(value.get("web_theme"))}
+    if "caption" in value:                       # 0.7.3 채널 기본 자막 모양(크기·글자색·강조색·높이)
+        from .. import look as _LK
+        out["caption"] = _LK.clean_caption(value.get("caption"))
+    if "mix" in value:                           # 0.7.3 채널 기본 소리(배경음악 켜고 끄기·크기, 원래 소리, 효과음)
+        from .. import look as _LK
+        mix = _LK.clean_mix(value.get("mix"))
+        mix.pop("music_file", None)
+        out["mix"] = mix
     return out
 
 
@@ -491,6 +499,10 @@ class StudioState:
                 s["share"] = clean_share(patch["share"], s.get("share"))
             if "shorts_slots" in patch:
                 s["shorts_slots"] = clean_shorts_slots(patch["shorts_slots"], s.get("shorts_slots"))
+            if "voice_prev" in patch and isinstance(patch["voice_prev"], dict):   # 0.7.3 '아까 목소리로' 되돌리기
+                vp = patch["voice_prev"]
+                s["voice_prev"] = {k: str(vp.get(k) or "")[:160] for k in
+                                   ("provider", "elevenlabs_voice_id", "elevenlabs_model", "label")}
             if "voice_speed" in patch:
                 sp = clean_speed(patch["voice_speed"])
                 if sp is None:

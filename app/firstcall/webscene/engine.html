@@ -70,7 +70,7 @@
   /* 0.6.1: 롱폼 자막은 어두운 반투명 띠 위에(밝은 그림 위에서도 읽히게) */
   body.long #cap .band { background: rgba(8,11,20,.74); border-radius: 16px; padding: 4px 30px 8px;
     box-shadow: 0 6px 22px rgba(0,0,0,.35); }
-  #cap .hl { color: var(--title); }
+  #cap .hl { color: var(--caphl, var(--title)); }
   body.short #cap { font-family: var(--font); font-weight: 900; -webkit-text-stroke: 2px rgba(0,0,0,.55); paint-order: stroke fill; }
 
   /* ---------------- 0.6.1 디자인 A(어두운 남색 · 실제 화면처럼) ---------------- */
@@ -1017,10 +1017,22 @@ function boot(comp) {
   ch.style.top = (comp.H - 190) + 'px'; ch.style.height = '72px';
   chs.forEach((c, i) => { const d = h('div', 'ch', `<i>${i + 1}</i><span>${esc(c.name)}</span>`, ''); d.id = 'ch' + i; ch.appendChild(d); });
   // 자막 자리(롱폼은 띠가 들어갈 만큼 조금 위로, 글자는 조금 크게)
+  // 0.7.3: 대표님이 고른 자막 크기·글자색·강조색·높이(comp.cap). 높이는 쇼츠는 위아래로, 롱폼은 위로만
+  const cs = comp.cap || {};
+  const capScale = Math.min(1.5, Math.max(0.7, Number(cs.scale) || 1));
+  S.capY = S.long ? Math.min(0, Math.max(-360, Number(cs.y) || 0)) : Math.min(240, Math.max(-320, Number(cs.y) || 0));
   const cap = document.getElementById('cap');
-  cap.style.top = (S.long ? comp.H - 108 : 1420) + 'px';
-  cap.style.fontSize = (S.long ? 44 : 66) + 'px';
+  cap.style.top = ((S.long ? comp.H - 108 : 1420) + S.capY) + 'px';
+  cap.style.fontSize = Math.round((S.long ? 44 : 66) * capScale) + 'px';
   cap.style.lineHeight = '1.22';
+  cap.style.color = /^#[0-9A-Fa-f]{6}$/.test(cs.color || '') ? cs.color : '#fff';
+  {  // 어두운 글자색이면 밝은 테두리·그림자로(어두운 화면에서도 읽히게)
+    const hx = /^#[0-9A-Fa-f]{6}$/.test(cs.color || '') ? cs.color : '#FFFFFF';
+    const lum = (0.2126 * parseInt(hx.slice(1, 3), 16) + 0.7152 * parseInt(hx.slice(3, 5), 16) + 0.0722 * parseInt(hx.slice(5, 7), 16)) / 255;
+    cap.style.webkitTextStroke = lum < 0.35 ? '2px rgba(255,255,255,.85)' : '';
+    cap.style.textShadow = lum < 0.35 ? '0 2px 8px rgba(255,255,255,.9), 0 0 3px rgba(255,255,255,.9)' : '';
+  }
+  if (/^#[0-9A-Fa-f]{6}$/.test(cs.hl || '')) cap.style.setProperty('--caphl', cs.hl); else cap.style.removeProperty('--caphl');
   window.__ready = true;
   return { scenes: SC.length, tweens: TW.length };
 }
@@ -1099,7 +1111,7 @@ function seek(t) {
   for (const c of C.captions || []) if (t >= c.t0 && t < c.t1) { cur = c; break; }
   // 0.6.3: 롱폼 자막이 두 줄이면 띠를 한 줄만큼 위로 올리고(아래 끝은 그대로), 장 카드도 그만큼 위로
   const two = !!(S.long && cur && (cur.lines || []).length > 1);
-  cap.style.top = (S.long ? C.H - 108 - (two ? 54 : 0) : 1420) + 'px';
+  cap.style.top = ((S.long ? C.H - 108 - (two ? 54 : 0) : 1420) + (S.capY || 0)) + 'px';
   const chEl = document.getElementById('chap');
   if (chEl && S.long) chEl.style.top = (C.H - 190 - (two ? 54 : 0)) + 'px';
   if (!cur) { cap.innerHTML = ''; cap.dataset.k = ''; }

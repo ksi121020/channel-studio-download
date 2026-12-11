@@ -40,7 +40,7 @@ APP_NAME = "firstcall-studio"
 COOKIE = "fc_studio"
 IDLE_EXIT_SECONDS = 20 * 60          # 창을 닫고 이만큼 지나면 스스로 꺼진다
 FILE_DIR_RE = re.compile(r"^([PM]\d{8}-\d{2}|_test|_thumb)$")   # 0.7.1: _thumb = 썸네일 디자인 그림·견본·참고 사진
-FILE_SUBDIRS = ("board", "img", "thumbs", "blog", "chat")  # 0.5.1: 연출안 미리 보기, 장면 그림, 썸네일 · 0.5.2: 블로그 사진 · 0.6.3: 대화에 붙인 파일
+FILE_SUBDIRS = ("board", "img", "thumbs", "blog", "chat", "pick")  # 0.5.1: 연출안 미리 보기, 장면 그림, 썸네일 · 0.5.2: 블로그 사진 · 0.6.3: 대화에 붙인 파일 · 0.7.3 고르기 후보
 NAME_RE = re.compile(r"^[^/\\:*?\"<>|]+$")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".png": "image/png", ".ico": "image/x-icon",
@@ -208,6 +208,39 @@ def _project_fix(s: Studio, m: Any, q: dict, b: dict) -> Any:
     sc = b.get("scene")
     return s.fix_video(m.group(1), str(b.get("text") or ""), s._clean_files(m.group(1), b.get("files")),
                        _int(sc) if sc not in (None, "") else None)
+
+
+# ---- 0.7.3 고르기(후보를 듣고 보고 고르기) · 앞으로도 이렇게
+PICK = r"(K\d{3,5})"
+REF = r"([PM]\d{8}-\d{2})"
+
+
+@route("GET", f"/api/picks/{REF}/{PICK}")
+def _pick_get(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return s.pick_get(m.group(1), m.group(2))
+
+
+@route("POST", f"/api/picks/{REF}/{PICK}/choose")
+def _pick_choose(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    targets = b.get("targets")
+    return s.pick_choose(m.group(1), m.group(2), _int(b.get("option")),
+                         [str(x) for x in targets][:12] if isinstance(targets, list) else None)
+
+
+@route("POST", f"/api/picks/{REF}/{PICK}/again")
+def _pick_again(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return s.pick_again(m.group(1), m.group(2))
+
+
+@route("POST", f"/api/picks/{REF}/{PICK}/skip")
+def _pick_skip(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return s.pick_skip(m.group(1), m.group(2))
+
+
+@route("POST", f"/api/projects/{ID}/look/keep")
+def _look_keep(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    what = str(b.get("what") or "")
+    return s.look_keep(m.group(1), what=what if what in ("caption", "music_level", "orig_level", "sfx_level") else "")
 
 
 @route("POST", f"/api/projects/{ID}/pause")
