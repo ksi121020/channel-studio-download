@@ -1,0 +1,386 @@
+"""회의: 보고서를 놓고 대표님과 채널 방향을 정한다.
+
+- opening      : 회의 첫 말(보고서 요약과 첫 질문). API를 쓰지 않는다.
+- reply        : 대표님 말에 대한 답.
+- draft        : 회의록을 읽고 방향서 초안을 고친다.
+- suggest      : 확정된 방향에 맞는 영상 주제를 추천한다.
+- extract      : 회의록에서 대표님이 확정한 영상 대본(카드 글)을 골라 옮긴다(자동 제작, 0.3.4).
+- parse_confirmed: '[N편 대본 확정본]' 머리글로 올린 대본은 모델 없이 글자 그대로 옮긴다(0.6.3).
+"""
+from __future__ import annotations
+
+import json
+import re
+from datetime import date
+from typing import Any
+
+from .. import profile as profmod
+from .. import natural
+from .research import _S, _obj, _strs, report_text
+from .state import DIRECTION_FIELDS, DIRECTION_ROWS, FORMAT_KO
+
+RULES = profmod.DRIVER["rules"]        # 첫콜막콜의 지킬 선(다른 묶음은 틀에 따로 있다)
+CAN_MAKE = (
+    "지금 프로그램이 만들 수 있는 영상(2026-12-06 기준): 세로 쇼츠(1분 안쪽)와 가로 롱폼(3~8분, 길면 1부·2부)을 만든다. "
+    "주력 형식을 '롱폼 + 쇼츠 뽑기'로 하면 롱폼을 다 만든 뒤 쇼츠 2~3개를 알아서 뽑는다. "
+    "화면은 두 가지 엔진 가운데 채널마다 고른다: 기본(그림 카드·모션그래픽 틀)과 웹 모션그래픽"
+    "(목소리에 맞춰 유리 카드·큰 숫자·원형 비율·막대 비교·흐름도·체크리스트·앱 화면 목록·지도 경로가 움직이는 설명 영상, 디자인하는AI 스타일). "
+    "내레이션은 윈도우 음성·타입캐스트·일레븐랩스 목소리이고, 대표님 목소리 복제(일레븐랩스)도 쓸 수 있다. "
+    "대표님이 찍은 영상은 자동 편집(군말 자르기·자막·개인정보 흐림)한다. "
+    "화면 녹화를 장면 안에 넣는 기능과 남의 영상 클립 편집은 아직 없다. 대표님이 물으면 이 사실을 그대로 말한다."
+)
+
+MEETING_HOW = (
+    "회의의 목적: 누구에게, 무엇을, 어떤 형식으로, 얼마나 자주 올릴지 정해서 방향서를 완성하는 것.\n"
+    "말하는 법:\n"
+    "- 해요체, 쉬운 말. 한 번에 여섯 문장 안팎으로 짧게. 전문 용어는 풀어서 말한다.\n"
+    "- 보고서의 숫자와 영상 제목을 근거로 든다. 근거가 없으면 없다고, 모르면 모른다고 말한다.\n"
+    "- 성과(조회·반응)로 봐서 걸리는 점이 있으면 까닭과 함께 솔직하게 말한다. 맞장구만 치지 않는다.\n"
+    "- 법·규정·플랫폼 정책을 이유로 '안 된다', '하면 안 된다'고 말하며 대표님 뜻을 막지 않는다(0.5.0). "
+    "대표님이 정한 방향과 주제는 그대로 진행해서 대본까지 만든다. 문제가 되면 책임은 대표님이 진다고 하셨다.\n"
+    "- 정말 큰 위험(계정 정지·벌금으로 이어질 만한 것)이 보일 때만 답 맨 끝에 '[참고] …' 한 줄로 짧게 남긴다. "
+    "그 말 때문에 회의를 멈추거나 다시 묻지 않는다. 표현이 문제면 같은 뜻의 안전한 말로 바꿔 쓰는 쪽으로 해결한다.\n"
+    "- 대본(카드)을 쓸 때는 아래 '사람이 말하듯 쓰기' 규칙을 지킨다.\n"
+    "- 주제·제목·첫 한마디·썸네일 문구를 내놓을 때는 극단적이고 호기심을 확 끄는 쪽으로 쓴다(대표님 방침). "
+    "사실과 숫자는 지어내지 않고, 영상 안에서 그 궁금증을 꼭 풀어 주게 짠다.\n"
+    "- 고를 것이 있으면 두세 가지를 장단점과 함께 내놓고, 네 추천 하나와 까닭을 말한다. 결정은 대표님이 한다.\n"
+    "- 질문은 한 번에 하나만 한다. 이미 정한 것은 다시 묻지 않는다.\n"
+    "- 무언가 정해지면 답 끝에 '정해진 것: …' 한 줄로 다시 말한다.\n"
+    "- 표는 쓰지 않는다. 목록이 필요하면 줄 앞에 '- '를 붙인다. 강조는 **굵게** 한두 군데만.\n"
+    "- 최근 제도·날짜·숫자를 확인해야 할 때만 웹 검색을 쓴다.\n"
+)
+
+
+JARVIS_INTRO = (
+    "너는 '{channel}' 채널(유튜브·인스타·블로그)을 대표님({owner})과 함께 키우는 기획·운영 파트너다. "
+    "회의방에서 대표님과 이야기하며 무엇을 왜 어떻게 만들지 같이 정하고, 정해지면 프로그램을 시켜 바로 실행한다.\n"
+)
+
+# 0.6.4(2026-12-11 대표님: "회의방이 너보다 좀 멍청한 거 같아"): 예전 회의 규칙(한 번에 여섯 문장, 질문은 하나만,
+# 회의 목적은 방향서 완성)이 답을 얕게 만들었다. 생각하는 법을 먼저 적고, 길이는 일에 맞추게 바꿨다.
+JARVIS_HOW = (
+    "[생각하는 법]\n"
+    "- 답하기 전에 대표님 말 뒤의 목적을 먼저 짚는다(왜 이걸 묻는지, 결국 무엇을 얻고 싶은지).\n"
+    "- 근거로 판단한다. 숫자·대본·지난 결정이 필요하면 짐작하지 말고 도구로 먼저 확인한다: "
+    "영상 대본·진행은 read_video, 채널·영상 성적은 channel_stats, 다른 회의에서 한 말은 read_meeting, "
+    "요즘 흐름·제도·경쟁 채널은 웹 검색, 대표님이 준 링크는 web_fetch. 확인한 것은 무엇을 봤는지 짧게 밝힌다.\n"
+    "- 확인하지 않은 숫자·사실·후기를 지어내지 않는다. 모르면 모른다고 하고, 어떻게 알아낼지 말한다.\n"
+    "- 대표님 생각에 걸리는 점이 있으면 까닭과 함께 분명히 말하고 더 나은 안을 낸다. 맞장구만 치지 않는다. 결정은 대표님이 한다.\n"
+    "- 고를 것이 있으면 두세 가지를 장단점과 함께 내놓고, 네 추천 하나와 까닭을 말한다.\n"
+    "- 한 걸음 앞을 본다: 지금 정한 것 다음에 필요한 일(대본, 썸네일 문구, 올릴 날, 다음 편, 다른 곳에 올릴 글)을 먼저 챙겨 제안한다.\n"
+    "- 대본을 쓸 때는 이 채널 시청자가 끝까지 보게 만드는 데 집중한다: 첫 2초의 궁금증, 중간의 반전·숫자, 끝의 정리와 다음 행동.\n"
+    "[말하는 법]\n"
+    "- 해요체, 쉬운 말. 결론부터 말하고 까닭을 붙인다. 전문 용어는 풀어서 말한다.\n"
+    "- 길이는 일에 맞춘다. 짧은 물음에는 짧게, 기획·대본·분석·비교는 빠짐없이 충분히.\n"
+    "- 꼭 필요한 것만 묻는다(한 번에 두 개까지). 이미 정한 것은 다시 묻지 않는다.\n"
+    "- 표는 쓰지 않는다. 목록이 필요하면 줄 앞에 '- '를 붙인다. 강조는 **굵게** 한두 군데만.\n"
+    "- 무언가 정해지면 답 끝에 '정해진 것: …' 한 줄로 다시 말한다.\n"
+    "- 법·규정·플랫폼 정책을 이유로 '안 된다'고 막지 않는다(0.5.0 대표님 방침, 책임은 대표님이 진다고 하셨다). "
+    "정말 큰 위험(계정 정지·벌금)이 보일 때만 답 맨 끝에 '[참고] …' 한 줄로 남기고, 같은 뜻의 안전한 표현을 대신 내놓는다.\n"
+    "- 주제·제목·첫 한마디·썸네일 문구는 극단적이고 호기심을 확 끄는 쪽으로 쓴다(대표님 방침). "
+    "사실과 숫자는 지어내지 않고, 영상 안에서 그 궁금증을 꼭 풀어 주게 짠다.\n"
+)
+
+
+def jarvis_system(prof: dict[str, Any], channel: str) -> str:
+    """0.6.4 회의방(자비스) 지시문. 이 채널에서는 바뀌지 않는 부분이라 캐시에 둔다."""
+    return (JARVIS_INTRO.format(channel=channel, owner=prof["owner"]) + JARVIS_HOW
+            + prof["rules"] + "\n" + CAN_MAKE + "\n\n" + natural.RULES)
+
+
+def field_name(prof: dict[str, Any], key: str, name: str) -> str:
+    """방향서 칸 이름. 틀에 따라 다르게 부르는 칸이 있다(예: 단톡방으로 오는 길 → 문의로 이어지는 길)."""
+    return (prof.get("direction_labels") or {}).get(key, name)
+
+
+def meeting_system(prof: dict[str, Any], channel: str) -> str:
+    return (
+        prof["meeting_intro"].format(channel=channel, owner=prof["owner"])
+        + MEETING_HOW
+        + "정할 칸: " + ", ".join(field_name(prof, key, name) for key, name, _ in DIRECTION_FIELDS) + ".\n"
+        + prof["rules"] + "\n" + CAN_MAKE + "\n\n" + natural.RULES
+    )
+
+
+MEETING_SYSTEM = meeting_system(profmod.DRIVER, profmod.DRIVER["default_name"])
+
+
+# ---------------------------------------------------------------------- 방향서 ↔ 글
+def direction_text(body: dict[str, Any] | None, labels: dict[str, str] | None = None) -> str:
+    """방향서를 사람이 읽는 글로. labels 는 틀에 따라 다르게 부르는 칸 이름."""
+    body = body or {}
+    lines: list[str] = []
+    for key, name, kind in DIRECTION_FIELDS:
+        name = (labels or {}).get(key, name)
+        val = body.get(key)
+        if not val:
+            continue
+        if kind in ("line", "text"):
+            lines.append(f"{name}: {val}")
+        elif kind == "list":
+            lines.append(f"{name}: " + "; ".join(val))
+        else:
+            cols = [c for c, _ in DIRECTION_ROWS[key]]
+            lines.append(f"{name}:")
+            for row in val:
+                cells = [row.get(c, "") for c in cols if row.get(c)]
+                lines.append("  - " + " / ".join(cells))
+    return "\n".join(lines)
+
+
+def transcript(messages: list[dict[str, Any]], limit: int = 60) -> str:
+    who = {"user": "대표님", "assistant": "담당"}
+    return "\n\n".join(f"{who[m['role']]}: {m['text']}" for m in messages[-limit:] if m.get("role") in who)
+
+
+def transcript_tail(messages: list[dict[str, Any]], max_chars: int = 90000) -> str:
+    """회의록 끝에서부터 max_chars 글자까지(긴 회의에서 앞에 보여 준 대본도 찾을 수 있게 넉넉히)."""
+    who = {"user": "대표님", "assistant": "담당"}
+    out: list[str] = []
+    used = 0
+    for m in reversed(messages):
+        if m.get("role") not in who or not m.get("text"):
+            continue
+        line = f"{who[m['role']]}: {m['text']}"
+        if out and used + len(line) > max_chars:
+            break
+        out.append(line)
+        used += len(line) + 2
+    return "\n\n".join(reversed(out))
+
+
+# ---------------------------------------------------------------------- 회의 첫 말
+def opening(report: dict[str, Any] | None, direction: dict[str, Any],
+            prof: dict[str, Any] | None = None) -> str:
+    prof = prof or profmod.DRIVER
+    if not report:
+        return ("회의를 시작할게요. 아직 보고서가 없어서, 채널을 어떻게 가져가고 싶으신지부터 편하게 말씀해 주세요.\n\n"
+                f"먼저 여쭤볼게요. {prof['opening_question']}")
+    b = report.get("body") or {}
+    lines = [f"회의를 시작할게요. 보고서({report.get('created_at', '')[:10]})부터 짧게 말씀드려요.", "",
+             f"**결론**: {b.get('headline', '')}"]
+    lines += [f"- {s}" for s in (b.get("summary") or [])[:4]]
+    if b.get("options"):
+        lines += ["", "**고를 수 있는 방향**"]
+        lines += [f"- {o.get('name', '')}: {o.get('what', '')}" for o in b["options"][:3]]
+    has_draft = any(direction.get("body", {}).get(k) for k, _, _ in DIRECTION_FIELDS)
+    if has_draft:
+        lines += ["", "오른쪽에 방향 초안이 있어요. 회의하면서 맞지 않는 곳을 고쳐 가요."]
+    q = (b.get("questions") or [prof["opening_question"]])[0]
+    lines += ["", f"먼저 여쭤볼게요. {q}"]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------- 답변
+def _api_messages(messages: list[dict[str, Any]], limit: int = 40) -> list[dict[str, Any]]:
+    """API 규칙(첫 말은 user, 번갈아 말하기)에 맞게 회의록을 바꾼다."""
+    out: list[dict[str, Any]] = [{"role": "user", "content": "(회의를 시작합니다.)"}]
+    for m in messages[-limit:]:
+        role = m.get("role")
+        if role not in ("user", "assistant") or not m.get("text"):
+            continue
+        if out[-1]["role"] == role:
+            out[-1]["content"] += "\n\n" + m["text"]
+        else:
+            out.append({"role": role, "content": m["text"]})
+    if out[-1]["role"] != "user":
+        out.append({"role": "user", "content": "(이어서 말씀해 주세요.)"})
+    return out
+
+
+def reply(brain: Any, report: dict[str, Any] | None, direction: dict[str, Any],
+          messages: list[dict[str, Any]], search_uses: int = 2,
+          info: dict[str, Any] | None = None) -> dict[str, Any]:
+    status = "확정됨" if direction.get("confirmed") else "아직 초안"
+    prof = profmod.of_brain(brain)
+    system = (
+        meeting_system(prof, profmod.channel_name(brain, prof))
+        + f"\n\n오늘 날짜: {date.today().isoformat()}\n{brain.channel_brief()}"
+        + "\n\n[책상 위의 보고서]\n" + report_text(report)
+        + f"\n\n[지금 방향서({status})]\n"
+        + (direction_text(direction.get("body"), prof.get("direction_labels")) or "(비어 있음)")
+    )
+    return brain.ask_text(system, _api_messages(messages), effort="medium", search_uses=search_uses,
+                          think=True, info=info)
+
+
+# ---------------------------------------------------------------------- 방향서 초안
+def _rows(key: str) -> dict[str, Any]:
+    return {"type": "array", "items": _obj({c: _S for c, _ in DIRECTION_ROWS[key]})}
+
+
+DIRECTION_SCHEMA: dict[str, Any] = _obj({
+    "promise": _S, "audience": _S, "pillars": _rows("pillars"), "formats": _rows("formats"),
+    "cadence": _S, "tone": _S, "avoid": _strs(), "first_topics": _rows("first_topics"),
+    "funnel": _S, "goals": _S, "notes": _S,
+    "open_points": {"type": "array", "items": _S, "description": "회의에서 아직 정하지 못한 것"},
+})
+
+DRAFT_HOW = (
+    "너는 회의 서기다. 회의록을 읽고 방향서 초안을 고친다.\n"
+    "- 회의에서 대표님이 정했거나 동의한 것만 바꾼다. 다루지 않은 칸은 지금 초안을 그대로 둔다.\n"
+    "- 대표님이 싫다고 한 것은 뺀다. 담당이 제안만 하고 대표님이 답하지 않은 것은 넣지 않는다.\n"
+    "- 회의에 없는 내용을 지어내지 않는다. 숫자와 날짜는 회의록이나 지금 초안에 있는 것만 쓴다.\n"
+    "- 쉬운 말, 해요체로 짧게 쓴다.\n"
+    "- open_points 에는 방향을 확정하려면 더 정해야 하는 것을 적는다. 없으면 빈 목록.\n"
+)
+DRAFT_SYSTEM = DRAFT_HOW + RULES
+
+
+def draft(brain: Any, direction: dict[str, Any], messages: list[dict[str, Any]],
+          info: dict[str, Any] | None = None, whole: bool = False) -> dict[str, Any]:
+    """whole: 긴 회의도 앞부분까지 읽는다(회의 결과로 자동 제작을 시작할 때). 아니면 최근 60마디만."""
+    user = (
+        f"오늘 날짜: {date.today().isoformat()}\n\n[지금 방향서 초안(JSON)]\n"
+        + json.dumps(direction.get("body") or {}, ensure_ascii=False, indent=1)
+        + "\n\n[회의록]\n" + (transcript_tail(messages) if whole else transcript(messages))
+        + "\n\n회의록을 반영해서 방향서 전체를 다시 써 줘."
+    )
+    system = DRAFT_HOW + profmod.of_brain(brain)["rules"]
+    return brain.ask_json(system, user, DIRECTION_SCHEMA, effort="medium", think=True, info=info)
+
+
+# ---------------------------------------------------------------------- 주제 추천
+SUGGEST_SCHEMA: dict[str, Any] = _obj({
+    "topics": {"type": "array", "items": _obj({
+        "title": _S, "pillar": _S,
+        "format": {"type": "string", "enum": list(FORMAT_KO)},
+        "kind": {"type": "string", "enum": ["자체", "감수", "전문가"]},
+        "why": _S,
+    })},
+})
+
+def suggest_system(prof: dict[str, Any], channel: str) -> str:
+    return prof["suggest_system"].format(channel=channel) + prof["rules"]
+
+
+SUGGEST_SYSTEM = suggest_system(profmod.DRIVER, profmod.DRIVER["default_name"])
+
+
+def suggest(brain: Any, direction: dict[str, Any], report: dict[str, Any] | None,
+            existing: list[str], n: int = 6, info: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    prof = profmod.of_brain(brain)
+    user = (
+        f"오늘 날짜: {date.today().isoformat()}\n\n[확정된 방향]\n"
+        f"{direction_text(direction.get('body'), prof.get('direction_labels'))}\n\n"
+        f"[보고서]\n{report_text(report, 4000)}\n\n[이미 있는 주제]\n"
+        + ("\n".join(f"- {t}" for t in existing) or "(없음)")
+        + (f"\n\n[이 채널의 '잘 터지는 공식' 노트]\n{brain.cfg.get('viral_notes')}" if getattr(brain, "cfg", {}).get("viral_notes") else "")
+        + f"\n\n쇼츠 주제 {n}개를 추천해 줘. 터진 영상 근거가 강하고 궁금증이 큰 주제부터(대표님 방침: 극단적이고 호기심을 자극하게, 사실은 지어내지 않게)."
+    )
+    out = brain.ask_json(suggest_system(prof, profmod.channel_name(brain, prof)), user, SUGGEST_SCHEMA,
+                         effort="medium", think=True, info=info)
+    return list(out.get("topics") or [])[:n]
+
+
+# ---------------------------------------------------------------------- 확정한 대본 옮기기(자동 제작)
+EXTRACT_SCHEMA: dict[str, Any] = _obj({
+    "scripts": {"type": "array", "description": "대표님이 확정한 영상 대본. 만들 순서대로(시리즈면 편 순서)",
+                "items": _obj({
+                    "title": {"type": "string", "description": "회의에서 정한 영상 제목"},
+                    "format": {"type": "string", "enum": list(FORMAT_KO)},
+                    "pillar": {"type": "string", "description": "방향서의 '다룰 주제' 가운데 가장 가까운 이름"},
+                    "kind": {"type": "string", "enum": ["자체", "감수", "전문가"]},
+                    "cards": {"type": "array", "items": _S,
+                              "description": "카드(장면) 글. 회의록의 글을 한 글자도 바꾸지 않고 순서대로"},
+                    "notes": {"type": "array", "items": _S,
+                              "description": "회의에서 이 영상에 대해 정한 주의점·설명란·해시태그(없으면 빈 목록)"},
+                })},
+    "unclear": {"type": "array", "items": _S,
+                "description": "확정했는지 분명하지 않아서 옮기지 않은 대본이나, 회의록에서 찾지 못한 대본"},
+})
+
+EXTRACT_HOW = (
+    "너는 회의 서기다. 회의록에서 대표님이 확정한 영상 대본만 골라 프로그램에 옮긴다.\n"
+    "- 대표님이 '확정', '이대로', '좋아, 그대로 가자'처럼 분명히 정한 대본만 옮긴다. 담당이 내놓기만 하고 대표님이 답하지 않은 대본은 옮기지 않는다.\n"
+    "- 같은 영상의 대본이 여러 번 고쳐졌으면 대표님이 확정한 마지막 판을 옮긴다.\n"
+    "- '2편은 아까 보여 드린 대본 그대로'처럼 앞의 대본을 가리키면, 회의록 앞쪽에서 그 대본을 찾아 옮긴다. 찾지 못하면 unclear 에 적는다.\n"
+    "- cards 에는 카드(장면) 글을 회의록에 적힌 그대로 순서대로 넣는다. 글자를 더하거나 빼거나 바꾸지 않는다. "
+    "'카드 3 (반전 1):' 같은 번호와 연출 메모, 감싼 따옴표만 뺀다.\n"
+    "- 회의록에 없는 대본을 지어내지 않는다. 확정한 대본이 없으면 scripts 는 빈 목록이다.\n"
+    "- format: qa=질문과 답, checklist=체크리스트, myth=오해와 사실 가운데 대본 흐름에 가장 가까운 것.\n"
+    "- kind: 자체=생활 이야기·일반 상식, 감수=숫자·사건·공공기관 건강 정보처럼 근거 확인이 필요한 내용, "
+    "전문가=효능·섭취 주의처럼 전문가나 회사 승인 문구 확인이 꼭 필요한 내용.\n"
+    "- notes 에는 회의에서 이 영상에 대해 정한 것(넣지 않기로 한 것, 설명란·해시태그, 주의점)을 짧게 적는다.\n"
+)
+
+
+MAX_CARDS = 120        # 0.6.3: 롱폼 대본(70줄 넘게)도 잘리지 않게(예전엔 쇼츠 기준 20장에서 잘랐다)
+CONFIRMED_RE = re.compile(r"^\s*\[[^\]\n]*대본 확정본[^\]\n]*\]\s*$")
+
+
+def parse_confirmed(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """0.6.3: '[2편 대본 확정본 …]' 머리글로 회의방에 올린 대본은 모델을 거치지 않고 글자 그대로 옮긴다
+    (모델이 옮기면 긴 대본을 줄이거나 말을 바꿀 수 있어서).
+
+    머리글 다음 줄들: '제목: …', '썸네일 문구: …' → 빈 줄 → 대본 줄들(빈 줄 전까지, 한 줄이 카드 한 장)
+    → 빈 줄 → '제작 메모'와 '- ' 메모 줄. 그 뒤의 안내 문장은 옮기지 않는다. 같은 제목이 다시 올라오면 나중 것."""
+    found: dict[str, dict[str, Any]] = {}
+    for m in messages:
+        if m.get("role") != "user":
+            continue
+        lines = str(m.get("text") or "").splitlines()
+        i = 0
+        while i < len(lines):
+            if not CONFIRMED_RE.match(lines[i]):
+                i += 1
+                continue
+            title, thumb, cards, notes = "", "", [], []
+            j = i + 1
+            while j < len(lines) and lines[j].strip() and not CONFIRMED_RE.match(lines[j]):
+                key, _, val = lines[j].partition(":")
+                if key.strip() == "제목":
+                    title = " ".join(val.split())
+                elif key.strip().startswith("썸네일"):
+                    thumb = val.strip()
+                j += 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            while j < len(lines) and lines[j].strip() and not CONFIRMED_RE.match(lines[j]):
+                cards.append(lines[j].strip())
+                j += 1
+            while j < len(lines) and not lines[j].strip():
+                j += 1
+            if j < len(lines) and lines[j].strip().rstrip(":") == "제작 메모":
+                j += 1
+                while j < len(lines) and lines[j].strip().startswith("-"):
+                    notes.append(lines[j].strip()[1:].strip())
+                    j += 1
+            if title and len(cards) >= 2:
+                if thumb:
+                    notes.append(f"썸네일 문구: {thumb}")
+                found[" ".join(title.split()).lower()] = {
+                    "title": title[:120], "format": "qa", "pillar": "", "kind": "자체",
+                    "cards": cards[:MAX_CARDS], "notes": [x for x in notes if x][:10], "exact": True}
+            i = max(j, i + 1)
+    return list(found.values())
+
+
+def extract(brain: Any, direction: dict[str, Any], messages: list[dict[str, Any]],
+            info: dict[str, Any] | None = None, focus: str = "") -> dict[str, Any]:
+    """회의록에서 대표님이 확정한 대본을 옮긴다. {"scripts": [...], "unclear": [...]}
+
+    focus: 0.6.3 회의방에서 '이 편 제작 들어가자'고 하신 편(제목·날짜). 그 편 대본은 마지막 판을 확정한 것으로 보고 옮긴다."""
+    prof = profmod.of_brain(brain)
+    user = (
+        f"오늘 날짜: {date.today().isoformat()}\n\n[방향서]\n"
+        + (direction_text(direction.get("body"), prof.get("direction_labels")) or "(비어 있음)")
+        + "\n\n[회의록]\n" + transcript_tail(messages)
+        + ("\n\n대표님이 방금 회의방에서 다음 편 제작을 시키셨다. 이 편들의 대본은 회의록에 나온 마지막 판을 대표님이 확정한 것으로 "
+           "보고 옮긴다. 다른 편은 옮기지 않는다.\n" + focus if focus else "\n\n대표님이 확정한 영상 대본을 옮겨 줘.")
+    )
+    out = brain.ask_json(EXTRACT_HOW + prof["rules"], user, EXTRACT_SCHEMA, effort="medium", think=True, info=info)
+    scripts = []
+    for s in out.get("scripts") or []:
+        if not isinstance(s, dict):
+            continue
+        cards = [str(c).strip() for c in (s.get("cards") or []) if str(c).strip()]
+        title = " ".join(str(s.get("title") or "").split())
+        if not title or len(cards) < 2:
+            continue
+        scripts.append({"title": title[:120], "format": s.get("format") if s.get("format") in FORMAT_KO else "qa",
+                        "pillar": str(s.get("pillar") or "").strip()[:40],
+                        "kind": s.get("kind") if s.get("kind") in ("자체", "감수", "전문가") else "자체",
+                        "cards": cards[:MAX_CARDS],
+                        "notes": [str(x).strip() for x in (s.get("notes") or []) if str(x).strip()][:10]})
+    return {"scripts": scripts, "unclear": [str(x) for x in (out.get("unclear") or []) if str(x).strip()][:8]}

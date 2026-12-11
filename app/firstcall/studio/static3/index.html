@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141416">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="채널 스튜디오">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/s3/icon-192.png">
+<link rel="apple-touch-icon" href="/s3/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=IBM+Plex+Sans+KR:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="/s3/app.css">
+<title>채널 스튜디오</title>
+</head>
+<body>
+<div id="app" aria-live="polite"><p class="boot">스튜디오를 여는 중이에요…</p></div>
+<div id="toasts" role="status" aria-live="polite"></div>
+<script>
+/* 0.6.3: 화면 파일 하나를 잠깐 못 받으면(502 등) 잠시 뒤 한 번 다시 연다(15초 안에 두 번은 하지 않는다) */
+window.addEventListener('error', function (e) {
+  var t = e.target;
+  if (!t || (t.tagName !== 'SCRIPT' && t.tagName !== 'LINK')) return;
+  var k = 'studio.reloadAt', now = Date.now(), last = 0;
+  try { last = +sessionStorage.getItem(k) || 0; } catch (x) { return; }
+  if (now - last < 15000) return;
+  try { sessionStorage.setItem(k, String(now)); } catch (x) { return; }
+  setTimeout(function () { location.reload(); }, 1200);
+}, true);
+</script>
+<script src="/s3/app.js"></script>
+<script src="/s3/live.js"></script>
+<script src="/s3/chat.js"></script>
+<script src="/s3/meet.js"></script>
+<script src="/s3/conn.js"></script>
+<script src="/s3/work.js"></script>
+<script src="/s3/edit.js"></script>
+<script src="/s3/stage.js"></script>
+<script src="/s3/upload.js"></script>
+<script src="/s3/setup.js"></script>
+</body>
+</html>

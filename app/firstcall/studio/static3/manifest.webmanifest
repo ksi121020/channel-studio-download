@@ -1,0 +1,15 @@
+{
+  "name": "채널 스튜디오",
+  "short_name": "채널 스튜디오",
+  "description": "여러 채널의 영상을 자동으로 만들고 올리는 채널 스튜디오",
+  "lang": "ko",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#141416",
+  "theme_color": "#141416",
+  "icons": [
+    {"src": "/s3/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "/s3/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}

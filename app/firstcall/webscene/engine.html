@@ -1,0 +1,1125 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>webscene</title>
+<!--
+  영상 엔진 3(웹 장면). 파이썬(capture.py)이 boot(COMP) 로 장면 정보를 넣고, 틀마다 seek(t) 를 불러 그 순간을 찍는다.
+  CSS 애니메이션·트랜지션은 쓰지 않는다(같은 t 면 언제나 같은 그림). 모든 움직임은 아래 시간표(TW)로만 그린다.
+-->
+<style id="fontfaces"></style>
+<style>
+  :root {
+    --W: 1920px; --H: 1080px;
+    --bg: #121319; --glow1: #2E5BB0; --glow2: #4A81C7; --edge: #1E3774; --top: #1A2B4E;
+    --line: color-mix(in srgb, var(--title) 58%, transparent); --halo: color-mix(in srgb, var(--glow1) 48%, transparent);
+    --card1: color-mix(in srgb, var(--glow1) 11%, #1B1F2B); --card2: color-mix(in srgb, var(--glow1) 5%, #0F1219);
+    --accent: #8EC5FF; --title: #A9C8FF; --text: #F2F5FF; --sub: #9AA6C2; --warn: #FFB547; --ok: #5BE3A4; --bad: #FF6B6B;
+    --font: "WS Title", "WS Body", "Pretendard", "Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", sans-serif;
+    --body: "WS Body", "WS Title", "Pretendard", "Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: var(--W); height: var(--H); overflow: hidden; background: var(--bg); font-family: var(--body); color: var(--text);
+    -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision; }
+  #stage { position: absolute; left: 0; top: 0; width: var(--W); height: var(--H); overflow: hidden; }
+  #bg { position: absolute; inset: -6%; will-change: transform; }
+  #layers { position: absolute; inset: 0; }
+  .scene { position: absolute; left: 0; top: 0; width: var(--W); height: var(--H); will-change: transform, opacity, filter; }
+  .inner { position: absolute; inset: 0; will-change: transform; }
+  .a { position: absolute; will-change: transform, opacity; }
+  .row { display: flex; align-items: center; }
+  .card { border-radius: 24px; border: 1.6px solid var(--line);
+    background: linear-gradient(180deg, var(--card1), var(--card2));
+    box-shadow: 0 0 22px var(--halo), inset 0 0 18px color-mix(in srgb, var(--title) 7%, transparent); }
+  .pill { border-radius: 999px; border: 1.6px solid var(--line); background: rgba(14,17,26,.92); box-shadow: 0 0 18px var(--halo);
+    padding: .42em 1em; font-weight: 700; white-space: nowrap; }
+  .pill b { color: var(--accent); margin-left: .35em; }
+  .t-title { font-family: var(--font); font-weight: 900; letter-spacing: -0.02em; line-height: 1.18; text-align: center; }
+  .glow { color: var(--title); text-shadow: 0 0 .36em color-mix(in srgb, var(--glow2) 88%, transparent), 0 0 .06em color-mix(in srgb, var(--title) 60%, transparent); }
+  .muted { color: var(--sub); }
+  .word { display: inline-block; white-space: pre; will-change: transform, opacity; }
+  .center { left: 0; width: var(--W); text-align: center; }
+  svg { overflow: visible; }
+
+  /* 위쪽 표시(채널·판매원 표시)와 아래쪽 AI 표시 */
+  #brand { position: absolute; display: flex; align-items: center; gap: 16px; font-weight: 800; color: rgba(242,245,255,.88);
+    text-shadow: 0 2px 8px rgba(0,0,0,.7); }
+  #brand img { border-radius: 50%; }
+  /* 0.6.1: 롱폼 채널 표시는 유리 알약 안에 로고(프로필 그림) + 이름 */
+  body.long #brand { padding: 7px 26px 7px 7px; border-radius: 999px; background: rgba(10,14,26,.58); border: 1.5px solid rgba(255,255,255,.16);
+    box-shadow: 0 10px 28px rgba(0,0,0,.35); text-shadow: none; color: #fff; font-weight: 900; letter-spacing: -.01em; }
+  body.long #brand img { box-shadow: 0 0 0 2.5px rgba(255,255,255,.9); object-fit: cover; }
+  body.long #brand span { font-family: var(--blk); font-weight: 900; }
+  #disc { border-radius: 999px; border: 1.5px solid rgba(255,255,255,.35); background: rgba(0,0,0,.45); padding: 6px 18px; font-weight: 700; white-space: nowrap; }
+  #aimark { position: absolute; left: 0; width: var(--W); text-align: center; color: rgba(255,255,255,.75); text-shadow: 0 1px 4px rgba(0,0,0,.9); }
+
+  /* 장 이름(롱폼 목차) — 0.6.1: 영상 내내 깔아 두지 않고 장이 바뀔 때만 자막 위에 3초쯤 떴다가 들어간다 */
+  #chap { position: absolute; left: 0; width: var(--W); pointer-events: none; }
+  .ch { position: absolute; left: 50%; top: 0; display: flex; align-items: center; gap: 16px; height: 64px;
+    padding: 0 32px 0 12px; border-radius: 999px; border: 1.6px solid var(--line); opacity: 0;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--glow1) 34%, #161B29), rgba(12,15,24,.94));
+    box-shadow: 0 0 24px var(--halo), 0 8px 26px rgba(0,0,0,.45); font-size: 32px; font-weight: 800; white-space: nowrap; }
+  .ch i { font-style: normal; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px;
+    border-radius: 50%; background: var(--accent); color: #0B1020; font-size: 25px; font-weight: 900; }
+
+  /* 자막 */
+  #cap { position: absolute; left: 0; width: var(--W); text-align: center; color: #fff; font-weight: 700;
+    text-shadow: 0 2px 8px rgba(0,0,0,.95), 0 0 3px rgba(0,0,0,.95); }
+  #cap .ln { display: block; white-space: nowrap; }
+  #cap .band { display: inline-block; }
+  /* 0.6.1: 롱폼 자막은 어두운 반투명 띠 위에(밝은 그림 위에서도 읽히게) */
+  body.long #cap .band { background: rgba(8,11,20,.74); border-radius: 16px; padding: 4px 30px 8px;
+    box-shadow: 0 6px 22px rgba(0,0,0,.35); }
+  #cap .hl { color: var(--title); }
+  body.short #cap { font-family: var(--font); font-weight: 900; -webkit-text-stroke: 2px rgba(0,0,0,.55); paint-order: stroke fill; }
+
+  /* ---------------- 0.6.1 디자인 A(어두운 남색 · 실제 화면처럼) ---------------- */
+  :root { --hl: #FFD400; --blk: "WS Black", "WS Title", "Pretendard", "Noto Sans KR", "Malgun Gothic", sans-serif; }
+  #grain { position: absolute; inset: 0; pointer-events: none; opacity: .05;
+    background-image: radial-gradient(rgba(255,255,255,.9) 1px, transparent 1px); background-size: 4px 4px; }
+  body.long .glow { color: var(--hl); text-shadow: none; }
+  .big { font-family: var(--blk); font-weight: 900; letter-spacing: -.035em; line-height: 1.1; color: #fff; }
+  .kick { font-weight: 800; letter-spacing: -.01em; color: rgba(255,255,255,.82); }
+  .soft { font-weight: 700; color: rgba(255,255,255,.72); line-height: 1.45; }
+  /* 한글 낱말이 중간에서 끊기지 않게(띄어쓰기에서만 줄바꿈) */
+  .big, .kick, .soft, .glass { word-break: keep-all; overflow-wrap: anywhere; }
+  .glass { border-radius: 28px; background: linear-gradient(180deg, rgba(255,255,255,.10), rgba(255,255,255,.035));
+    border: 1.5px solid rgba(255,255,255,.16); box-shadow: 0 24px 60px rgba(0,0,0,.35); }
+  .glass.on { border-color: var(--hl); box-shadow: 0 0 0 3px var(--hl), 0 24px 60px rgba(0,0,0,.35); }
+  .ico { display: flex; align-items: center; justify-content: center; color: #E9EEF9; }
+  .ico svg { width: 100%; height: 100%; overflow: visible; }
+  .chip { display: inline-flex; align-items: center; gap: 10px; border-radius: 14px; padding: 10px 22px; font-weight: 800; }
+  /* 휴대폰(실물 비율) */
+  .phone { position: absolute; border-radius: 60px; background: #0A0A0E; padding: 12px;
+    box-shadow: 0 46px 90px rgba(0,0,0,.5), 0 0 0 2px #30313A inset, 0 0 0 1px rgba(255,255,255,.08); }
+  .scr { position: relative; width: 100%; height: 100%; border-radius: 48px; overflow: hidden; background: #fff; color: #111; font-family: var(--body); }
+  .isl { position: absolute; top: 11px; left: 50%; transform: translateX(-50%); width: 112px; height: 32px; border-radius: 18px; background: #000; z-index: 9; }
+  .stb { position: relative; height: 52px; display: flex; justify-content: space-between; align-items: center; padding: 6px 32px 0 38px; font-weight: 700; font-size: 18px; z-index: 8; }
+  .stb .bt { width: 28px; height: 13px; border: 2px solid currentColor; border-radius: 4px; position: relative; display: inline-block; vertical-align: middle; margin-left: 6px; }
+  .stb .bt::after { content: ""; position: absolute; inset: 2px; right: 6px; background: currentColor; border-radius: 1px; }
+  /* 카카오톡 대화방(재현) */
+  .kt { position: absolute; inset: 0; background: #B2C7D9; }
+  .kt-h { height: 60px; display: flex; align-items: center; padding: 0 18px; gap: 12px; font-weight: 700; font-size: 22px; color: #111; }
+  .kt-h .bk { font-size: 34px; font-weight: 600; margin-top: -4px; }
+  .kt-h .nm { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kt-b { position: absolute; left: 0; right: 0; top: 112px; bottom: 70px; padding: 12px 14px; display: flex; flex-direction: column; gap: 14px; }
+  .kt-d { align-self: center; background: rgba(0,0,0,.18); color: #fff; font-size: 15px; font-weight: 600; padding: 5px 14px; border-radius: 999px; }
+  .km { display: flex; align-items: flex-end; gap: 6px; }
+  .km.me { justify-content: flex-end; }
+  .kpf { width: 46px; height: 46px; border-radius: 18px; background: linear-gradient(160deg, #A9B7C6, #8B9BAD); flex: none; align-self: flex-start;
+    display: flex; align-items: center; justify-content: center; }
+  .kwho { font-size: 16px; font-weight: 600; color: #333; margin: 0 0 5px 2px; }
+  .kbub { max-width: 268px; padding: 11px 15px; border-radius: 16px; font-size: 22px; line-height: 1.38; font-weight: 600; color: #111; background: #fff;
+    word-break: keep-all; overflow-wrap: anywhere; }
+  .km.me .kbub { background: #FEE500; }
+  .kmeta { font-size: 13px; font-weight: 600; color: #4d5866; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; white-space: nowrap; }
+  .kmeta .n { color: #C9A100; font-weight: 800; }
+  .kt-i { position: absolute; left: 0; right: 0; bottom: 0; height: 70px; background: #fff; display: flex; align-items: center; padding: 0 14px 8px; gap: 10px; }
+  .kt-i .f { flex: 1; height: 42px; border-radius: 21px; background: #F2F3F5; }
+  .kt-i .p { width: 38px; height: 38px; border-radius: 50%; border: 2px solid #ccc; color: #aaa; display: flex; align-items: center; justify-content: center; font-size: 26px; font-weight: 700; }
+  /* 앱 목록(재현) */
+  .ap-h { height: 64px; display: flex; align-items: center; padding: 0 20px; font-size: 24px; font-weight: 800; background: #2F6BFF; color: #fff; }
+  .ap-r { display: flex; align-items: center; gap: 10px; padding: 0 18px; height: 74px; border-bottom: 1px solid #E8ECF3; font-size: 21px; font-weight: 700; color: #1a1d24; }
+  .ap-r .a1 { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ap-r .tg { font-size: 15px; font-weight: 800; padding: 4px 10px; border-radius: 8px; background: #EEF3FF; color: #2F6BFF; white-space: nowrap; }
+  .ap-r .vl { font-size: 21px; font-weight: 900; color: #1a1d24; white-space: nowrap; }
+  /* 전화 오는 화면(재현) */
+  .cl { position: absolute; inset: 0; background: linear-gradient(180deg, #2D3E5E 0%, #121A2B 100%); color: #fff; display: flex; flex-direction: column; align-items: center; }
+  .cl .src { margin-top: 110px; display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 700; background: rgba(255,255,255,.12); padding: 8px 16px; border-radius: 999px; }
+  .cl .num { margin-top: 28px; font-size: 42px; font-weight: 800; }
+  .cl .lbl { margin-top: 10px; font-size: 20px; font-weight: 600; opacity: .72; text-align: center; padding: 0 30px; }
+  .cl .btns { position: absolute; bottom: 100px; left: 0; right: 0; display: flex; justify-content: space-around; }
+  .cl .btn { width: 86px; height: 86px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+  /* 이름 카드(명함처럼) */
+  .ncard { border-radius: 22px; background: linear-gradient(160deg, #FFFFFF, #F1F4FA); color: #12151C; box-shadow: 0 30px 60px rgba(0,0,0,.45);
+    overflow: hidden; display: flex; flex-direction: column; justify-content: center; padding: 34px 40px 30px 52px; gap: 12px; }
+  .ncard::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 14px; background: #2F6BFF; }
+  .ncard .glow, body.long .ncard .glow { color: #2F6BFF; text-shadow: none; }
+  .ncard .nm { font-family: var(--blk); font-weight: 900; letter-spacing: -.03em; line-height: 1.1; }
+  .ncard .sb { font-weight: 700; color: #5A6478; }
+  .ncard .tel { font-weight: 800; color: #2A3142; display: flex; align-items: center; gap: 10px; }
+  .ncard .lg { position: absolute; right: 30px; top: 28px; width: 64px; height: 64px; border-radius: 18px; background: #EAF0FF; color: #2F6BFF;
+    display: flex; align-items: center; justify-content: center; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="bg"></div>
+  <div id="grain"></div>
+  <div id="layers"></div>
+  <div id="chap"></div>
+  <div id="brand"></div>
+  <div id="cap"></div>
+  <div id="aimark"></div>
+</div>
+<script>
+'use strict';
+// ------------------------------------------------------------------ 움직임 곡선
+const E = {
+  lin: x => x,
+  out2: x => 1 - (1 - x) * (1 - x),
+  out3: x => 1 - Math.pow(1 - x, 3),
+  expo: x => x >= 1 ? 1 : 1 - Math.pow(2, -10 * x),
+  inout3: x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2,
+  back: x => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); },
+  elastic: x => x === 0 ? 0 : x === 1 ? 1 : Math.pow(2, -10 * x) * Math.sin((x * 10 - .75) * (2 * Math.PI) / 3) + 1,
+};
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const ease = (t, t0, d, e = 'expo') => t <= t0 ? 0 : t >= t0 + d ? 1 : E[e]((t - t0) / d);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// *강조* → 빛나는 글자
+// 0.6.1 보완: 별표 두 개 이상('010-****-****' 같은 가림 표시)은 글자 그대로 보여 준다. **강조** 는 *강조* 와 같게 본다
+const _PH = '\uE000';
+const _stars = s => String(s == null ? '' : s)
+  .replace(/(?<!\*)\*\*(?!\*)([^*\n]*[0-9A-Za-z\uAC00-\uD7A3][^*\n]*?)(?<!\*)\*\*(?!\*)/g, '*$1*')
+  .replace(/\*{2,}/g, m => _PH.repeat(m.length));
+const rich = s => esc(_stars(s)).replace(/\*([^*]+)\*/g, '<span class="glow">$1</span>').replace(/\uE000/g, '*');
+const plain = s => _stars(s).replace(/\*/g, '').replace(/\uE000/g, '*');
+function h(tag, cls, html, style) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (html != null) el.innerHTML = html;
+  if (style) el.setAttribute('style', style);
+  return el;
+}
+
+// ------------------------------------------------------------------ 시간표
+// 한 요소의 한 값(o 투명도, x, y, s 크기, blur, ry 기울기, rz 회전)을 t0 부터 d 동안 a→b 로 바꾼다.
+// 그 밖의 값(fn)은 setter 함수로 직접 그린다.
+const TW = [];
+const TRANS = ['o', 'x', 'y', 's', 'sx', 'blur', 'ry', 'rz'];
+function tw(el, p, a, b, t0, d, e = 'expo') { if (el) TW.push({ el, p, a, b, t0, d, e }); }
+function fn(t0, d, set, e = 'lin') { TW.push({ el: null, p: 'fn', set, t0, d, e }); }
+function rise(el, t0, dy = 28, d = .6) { tw(el, 'o', 0, 1, t0, d * .7, 'out2'); tw(el, 'y', dy, 0, t0, d, 'expo'); tw(el, 'blur', 8, 0, t0, d * .8, 'out2'); }
+function pop(el, t0, d = .7, s0 = .86) { tw(el, 'o', 0, 1, t0, d * .6, 'out2'); tw(el, 's', s0, 1, t0, d, 'back'); tw(el, 'blur', 10, 0, t0, d * .7, 'out2'); }
+function slide(el, t0, dx = 60, d = .7) { tw(el, 'o', 0, 1, t0, d * .6, 'out2'); tw(el, 'x', dx, 0, t0, d, 'expo'); tw(el, 'blur', 8, 0, t0, d * .7, 'out2'); }
+function words(el, text, t0, gap = .07) {
+  // 낱말을 하나씩 아래에서 올라오며 또렷하게
+  const parts = String(text || '').split(/(\*[^*]+\*|\s+)/).filter(x => x !== '');
+  el.innerHTML = '';
+  let k = 0;
+  for (const p of parts) {
+    if (/^\s+$/.test(p)) { el.appendChild(document.createTextNode(' ')); continue; }
+    const hl = /^\*.*\*$/.test(p);
+    const w = h('span', 'word' + (hl ? ' glow' : ''), esc(hl ? p.slice(1, -1) : p));
+    el.appendChild(w);
+    const tt = t0 + k * gap;
+    tw(w, 'o', 0, 1, tt, .35, 'out2'); tw(w, 'y', 30, 0, tt, .55, 'expo'); tw(w, 'blur', 6, 0, tt, .45, 'out2');
+    if (hl) tw(w, 's', .82, 1, tt, .7, 'back');
+    k++;
+  }
+  return t0 + k * gap;
+}
+
+let C = null;           // 장면 정보
+let SC = [];            // [{el, inner, t0, t1, tr}]
+let FIT = 1;            // 세로(쇼츠)는 글자를 조금 크게
+
+// ------------------------------------------------------------------ 바탕
+function background(th, long) {
+  const bg = document.getElementById('bg');
+  const g1 = th.glow1, g2 = th.glow2, ed = th.edge, tp = th.top;
+  if (long) {      // 0.6.1 디자인 A: 오른쪽 위로 파란 빛, 왼쪽 아래로 옅은 남색, 바탕은 짙은 남색
+    bg.style.background = [
+      `radial-gradient(ellipse 62% 70% at 80% 18%, ${g1}B3, ${g1}00 70%)`,
+      `radial-gradient(ellipse 50% 60% at 6% 108%, ${tp}F2, ${tp}00 70%)`,
+      `radial-gradient(ellipse 40% 50% at 50% 60%, ${ed}40, ${ed}00 70%)`,
+      `linear-gradient(160deg, #0B1222 0%, #070B15 100%)`,
+    ].join(',');
+    return;
+  }
+  bg.style.background = [
+    `radial-gradient(ellipse 52% 70% at 0% 110%, ${g1}FF, ${g1}00 72%)`,
+    `radial-gradient(ellipse 56% 72% at 100% 110%, ${g2}FF, ${g2}00 72%)`,
+    `radial-gradient(ellipse 24% 86% at -6% 50%, ${ed}C0, ${ed}00 70%)`,
+    `radial-gradient(ellipse 24% 86% at 106% 50%, ${ed}C0, ${ed}00 70%)`,
+    `radial-gradient(ellipse 76% 34% at 50% -8%, ${tp}E6, ${tp}00 70%)`,
+    `radial-gradient(ellipse 60% 66% at 50% 46%, ${th.bg_mid || '#101218'}, ${th.bg} 70%)`,
+  ].join(',');
+}
+
+// ------------------------------------------------------------------ 장면 틀
+// 모든 틀: (root, d, t0, t1, S) → 요소를 만들고 시간표에 올린다. S = 화면 크기 정보.
+const TPL = {};
+
+function headline(root, S, text, t0, top) {
+  if (!S.long) top = Math.min(top, 290);
+  if (!text) return t0;
+  const el = h('div', 'a t-title center', null, `top:${top}px; font-size:${S.long ? 64 : 76}px; padding:0 ${S.long ? 120 : 70}px; white-space:normal`);
+  root.appendChild(el);
+  return words(el, text, t0);
+}
+
+TPL.title = (root, d, t0, t1, S) => {
+  const big = h('div', 'a t-title center', null, `top:0; height:${S.H}px; display:flex; align-items:center; justify-content:center; flex-direction:column; padding:0 ${S.long ? 160 : 70}px`);
+  const h1 = h('div', null, null, `font-size:${S.long ? 104 : 118}px; line-height:1.16`);
+  big.appendChild(h1);
+  const sub = d.number ? h('div', 'pill', esc(plain(d.number)), `margin-top:${S.long ? 44 : 60}px; font-size:${S.long ? 36 : 46}px`) : null;
+  if (sub) big.appendChild(sub);
+  root.appendChild(big);
+  tw(big, 'y', S.long ? -40 : -150, S.long ? -40 : -150, t0, .01);
+  const tEnd = words(h1, d.title || '', t0 + .2, .085);
+  if (sub) rise(sub, tEnd + .1, 20);
+  const bar = h('div', 'a', null, `left:${S.W / 2 - 180}px; top:${S.long ? S.H / 2 + 70 : S.H / 2 + 40}px; width:360px; height:3px; border-radius:2px;
+    background:linear-gradient(90deg, transparent, var(--accent), transparent); box-shadow:0 0 14px var(--accent); transform-origin:50% 50%`);
+  if (!sub) { root.appendChild(bar); tw(bar, 'sx', 0, 1, tEnd, .8, 'expo'); tw(bar, 'o', 0, 1, tEnd, .3, 'out2'); }
+};
+
+function parseNum(raw) {
+  const s = plain(raw).trim();
+  const m = s.match(/^(.*?)([-+]?\d[\d,]*(?:\.\d+)?)(.*)$/);
+  if (!m) return { pre: '', val: null, post: s, dec: 0, comma: false };
+  const n = m[2].replace(/,/g, '');
+  return { pre: m[1], val: parseFloat(n), post: m[3], dec: (n.split('.')[1] || '').length, comma: m[2].includes(',') };
+}
+function fmtNum(v, p) {
+  let s = v.toFixed(p.dec);
+  if (p.comma) { const [a, b] = s.split('.'); s = a.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (b ? '.' + b : ''); }
+  return s;
+}
+
+TPL.stat = (root, d, t0, t1, S) => {
+  const p = parseNum(d.number || '');
+  const r = S.long ? 250 : 300;
+  const cx = S.W / 2, cy = S.long ? S.H / 2 - 40 : 830;
+  const label = h('div', 'a t-title center', rich(d.title || ''), `top:${cy - r - (S.long ? 130 : 190)}px; font-size:${S.long ? 54 : 64}px; padding:0 80px; white-space:normal`);
+  root.appendChild(label); rise(label, t0 + .15);
+  const C2 = 2 * Math.PI * r;
+  const svg = h('div', 'a', `<svg width="${2 * r + 60}" height="${2 * r + 60}" viewBox="-30 -30 ${2 * r + 60} ${2 * r + 60}">
+      <circle cx="${r}" cy="${r}" r="${r}" fill="none" stroke="color-mix(in srgb, var(--title) 14%, transparent)" stroke-width="30"/>
+      <circle class="arc" cx="${r}" cy="${r}" r="${r}" fill="none" stroke="url(#gs)" stroke-width="30" stroke-linecap="round"
+        transform="rotate(-90 ${r} ${r})" stroke-dasharray="${C2}" stroke-dashoffset="${C2}" style="filter:drop-shadow(0 0 10px color-mix(in srgb, var(--glow2) 90%, transparent))"/>
+      <defs><linearGradient id="gs" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="var(--glow1)"/></linearGradient></defs></svg>`,
+    `left:${cx - r - 30}px; top:${cy - r - 30}px`);
+  root.appendChild(svg); pop(svg, t0 + .3, .8, .9);
+  const arc = svg.querySelector('.arc');
+  const pct = p.val != null && /%/.test(p.post) ? clamp(p.val / 100) : .999;
+  fn(t0 + .5, 1.3, k => arc.style.strokeDashoffset = C2 * (1 - pct * k), 'out3');
+  const num = h('div', 'a t-title center', '', `top:${cy - (S.long ? 90 : 110)}px; font-size:${S.long ? 150 : 180}px`);
+  root.appendChild(num); pop(num, t0 + .45, .7, .9);
+  if (p.val == null) num.innerHTML = `<span class="glow">${esc(p.post)}</span>`;
+  else fn(t0 + .5, 1.3, k => { num.innerHTML = `${esc(p.pre)}<span class="glow">${fmtNum(p.val * k, p)}</span><span style="font-size:.42em">${esc(p.post)}</span>`; }, 'out3');
+  if (p.val != null) num.innerHTML = `${esc(p.pre)}<span class="glow">${fmtNum(0, p)}</span><span style="font-size:.42em">${esc(p.post)}</span>`;
+  if ((d.items || []).length) {
+    const sub = h('div', 'a center label muted', esc(plain(d.items[0])), `top:${cy + r + 50}px; font-size:${S.long ? 34 : 42}px`);
+    root.appendChild(sub); rise(sub, t0 + 1.3, 16);
+  }
+};
+
+TPL.ring = (root, d, t0, t1, S) => TPL.stat(root, d, t0, t1, S);
+
+TPL.bars = (root, d, t0, t1, S) => {
+  const top = headline(root, S, d.title, t0 + .1, S.long ? 110 : 330);
+  const items = (d.items || []).slice(0, 4).map(x => { const [a, b] = String(x).split('|'); const p = parseNum(b || a); return { name: plain(b ? a : a.replace(/[-+]?\d[\d,.]*.*$/, '')).trim() || plain(a), p }; });
+  const vals = items.map(x => x.p.val || 0), mx = Math.max(1e-6, ...vals);
+  const n = Math.max(1, items.length), cw = S.long ? 300 : 230, gap = S.long ? 90 : 50;
+  const x0 = S.W / 2 - (n * cw + (n - 1) * gap) / 2, base = S.long ? 840 : 1300, hmax = S.long ? 400 : 640;
+  items.forEach((it, i) => {
+    const col = h('div', 'a', null, `left:${x0 + i * (cw + gap)}px; top:${base - hmax - 80}px; width:${cw}px; height:${hmax + 160}px`);
+    const bar = h('div', null, null, `position:absolute; left:${cw * .18}px; right:${cw * .18}px; bottom:160px; height:0; border-radius:16px 16px 0 0;
+      background:linear-gradient(180deg, var(--accent), var(--glow1)); box-shadow:0 0 26px color-mix(in srgb, var(--glow2) 55%, transparent)`);
+    if (i < n - 1 && n > 1) bar.style.background = 'linear-gradient(180deg, #6B7A99, #2B3450)', bar.style.boxShadow = 'none';
+    const num = h('div', 't-title', '', `position:absolute; left:0; right:0; bottom:${160 + 12}px; font-size:${S.long ? 56 : 52}px`);
+    const nm = h('div', 'muted', esc(it.name), `position:absolute; left:0; right:0; bottom:96px; text-align:center; font-size:${S.long ? 32 : 34}px; font-weight:700`);
+    col.append(bar, num, nm); root.appendChild(col);
+    const tt = t0 + .5 + i * .35;
+    rise(col, tt, 20);
+    const hh = hmax * (it.p.val || 0) / mx;
+    fn(tt, 1.1, k => { bar.style.height = (hh * k) + 'px'; num.style.bottom = (160 + 12 + hh * k) + 'px'; num.innerHTML = it.p.val == null ? '' : `${esc(it.p.pre)}${fmtNum(it.p.val * k, it.p)}<span style="font-size:.5em">${esc(it.p.post)}</span>`; }, 'out3');
+  });
+};
+
+TPL.compare = (root, d, t0, t1, S) => {
+  headline(root, S, d.title, t0 + .1, S.long ? 110 : 330);
+  const it = d.items || [];
+  const W = S.long ? 640 : 860, H = S.long ? 460 : 380;
+  const pos = S.long ? [[S.W / 2 - W - 40, 270], [S.W / 2 + 40, 270]] : [[S.W / 2 - W / 2, 470], [S.W / 2 - W / 2, 900]];
+  [0, 1].forEach(i => {
+    const ok = i === 1;
+    const c = h('div', 'a card', null, `left:${pos[i][0]}px; top:${pos[i][1]}px; width:${W}px; height:${H}px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:34px; padding:40px;
+      ${ok ? '' : 'border-color:color-mix(in srgb, var(--title) 22%, transparent); box-shadow:none; background:linear-gradient(180deg, rgba(26,30,42,.92), rgba(15,17,24,.92));'}`);
+    const icon = ok ? `<svg width="120" height="120" viewBox="0 0 120 120"><circle class="mk" cx="60" cy="60" r="44" fill="none" stroke="var(--ok)" stroke-width="12" stroke-linecap="round" stroke-dasharray="277" stroke-dashoffset="277" style="filter:drop-shadow(0 0 10px var(--ok))"/></svg>`
+      : `<svg width="120" height="120" viewBox="0 0 120 120"><path class="mk" d="M28 28 L92 92 M92 28 L28 92" fill="none" stroke="var(--bad)" stroke-width="12" stroke-linecap="round" stroke-dasharray="182" stroke-dashoffset="182"/></svg>`;
+    c.innerHTML = icon + `<div class="t-title" style="font-size:${S.long ? 50 : 56}px; ${ok ? '' : 'color:var(--sub)'}">${rich(it[i] || '')}</div>`;
+    root.appendChild(c);
+    const tt = t0 + .45 + i * .9;
+    pop(c, tt, .75, .9);
+    if (S.long) tw(c, 'ry', ok ? -10 : 10, ok ? -4 : 4, tt, 1.2, 'out3');
+    const mk = c.querySelector('.mk'), L = ok ? 277 : 182;
+    fn(tt + .3, .55, k => mk.style.strokeDashoffset = L * (1 - k), 'out2');
+  });
+};
+
+TPL.flow = (root, d, t0, t1, S) => {
+  headline(root, S, d.title, t0 + .1, S.long ? 110 : 330);
+  const items = (d.items || []).slice(0, 5);
+  const n = Math.max(1, items.length);
+  const pts = [];
+  if (S.long) {
+    const w = n <= 3 ? 400 : n === 4 ? 330 : 280, gap = n <= 3 ? 130 : 80, x0 = S.W / 2 - (n * w + (n - 1) * gap) / 2;
+    items.forEach((t, i) => pts.push({ x: x0 + i * (w + gap), y: 380, w, h: 300 }));
+  } else {
+    const hh = n <= 3 ? 230 : n === 4 ? 190 : 160, gap = n <= 3 ? 80 : 50, y0 = 860 - (n * hh + (n - 1) * gap) / 2;
+    items.forEach((t, i) => pts.push({ x: S.W / 2 - 400, y: y0 + i * (hh + gap), w: 800, h: hh }));
+  }
+  const svg = h('div', 'a', null, `left:0; top:0; width:${S.W}px; height:${S.H}px`);
+  root.appendChild(svg);
+  let wires = '';
+  for (let i = 0; i < n - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    const [x1, y1, x2, y2] = S.long ? [a.x + a.w, a.y + a.h / 2, b.x, b.y + b.h / 2] : [a.x + a.w / 2, a.y + a.h, b.x + b.w / 2, b.y];
+    const L = Math.hypot(x2 - x1, y2 - y1);
+    wires += `<path class="wire" d="M ${x1} ${y1} L ${x2} ${y2}" stroke="var(--title)" stroke-width="4" fill="none" stroke-dasharray="${L}" stroke-dashoffset="${L}" style="filter:drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 90%, transparent))"/>`;
+  }
+  svg.innerHTML = `<svg width="${S.W}" height="${S.H}">${wires}</svg>`;
+  const ws = [...svg.querySelectorAll('.wire')];
+  const step = Math.min(1.1, Math.max(.6, (t1 - t0 - 1.2) / Math.max(1, n)));
+  items.forEach((t, i) => {
+    const p = pts[i];
+    const nd = h('div', 'a card', null, `left:${p.x}px; top:${p.y}px; width:${p.w}px; height:${p.h}px; display:flex; ${S.long ? 'flex-direction:column;' : ''} align-items:center; justify-content:center; gap:${S.long ? 24 : 34}px; padding:24px 34px`);
+    nd.innerHTML = `<div style="flex:none; width:${S.long ? 92 : 100}px; height:${S.long ? 92 : 100}px; border-radius:26px; border:1.6px solid var(--line); background:rgba(20,26,42,.95); box-shadow:0 0 20px var(--halo);
+      display:flex; align-items:center; justify-content:center; font-family:var(--font); font-weight:900; font-size:${S.long ? 44 : 48}px; color:var(--accent)">${i + 1}</div>
+      <div class="t-title" style="font-size:${S.long ? (n > 3 ? 38 : 44) : 50}px; ${S.long ? '' : 'text-align:left;'}">${rich(t)}</div>`;
+    root.appendChild(nd);
+    const tt = (d.cues && d.cues[i] != null) ? d.cues[i] : t0 + .45 + i * step;
+    pop(nd, tt, .7, .88);
+    if (i > 0 && ws[i - 1]) { const w = ws[i - 1], L = parseFloat(w.getAttribute('stroke-dasharray')); fn(tt - .45, .45, k => w.style.strokeDashoffset = L * (1 - k), 'out2'); }
+  });
+};
+TPL.steps = TPL.flow;
+
+TPL.checklist = (root, d, t0, t1, S) => {
+  const items = (d.items || []).slice(0, 6), n = Math.max(1, items.length);
+  const W = S.long ? 1000 : 900, rh = S.long ? 96 : 120, H = 120 + n * (rh + 16) + 20;
+  const x = S.W / 2 - W / 2, y = (S.long ? 520 : 840) - H / 2;
+  const card = h('div', 'a card', null, `left:${x}px; top:${y}px; width:${W}px; height:${H}px; padding:30px 40px`);
+  card.innerHTML = `<div class="t-title" style="text-align:left; font-size:${S.long ? 44 : 52}px; margin-bottom:22px">${rich(d.title || '')}</div>`;
+  root.appendChild(card); pop(card, t0 + .2, .75, .92);
+  const step = Math.min(1.0, Math.max(.45, (t1 - t0 - 1.4) / n));
+  items.forEach((t, i) => {
+    const r = h('div', 'row', null, `height:${rh}px; margin-bottom:16px; border-radius:18px; background:rgba(255,255,255,.04); border:1px solid color-mix(in srgb, var(--title) 16%, transparent); padding:0 26px; gap:24px`);
+    r.innerHTML = `<svg width="56" height="56" viewBox="0 0 56 56"><rect x="3" y="3" width="50" height="50" rx="14" fill="none" stroke="color-mix(in srgb, var(--title) 50%, transparent)" stroke-width="3"/>
+      <path class="ck" d="M14 29 L24 39 L43 18" fill="none" stroke="var(--ok)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="46" stroke-dashoffset="46" style="filter:drop-shadow(0 0 8px var(--ok))"/></svg>
+      <div style="font-size:${S.long ? 40 : 46}px; font-weight:800">${rich(t)}</div>`;
+    card.appendChild(r);
+    const tt = (d.cues && d.cues[i] != null) ? d.cues[i] : t0 + .7 + i * step;
+    rise(r, tt, 18, .5);
+    const ck = r.querySelector('.ck');
+    fn(tt + .2, .4, k => ck.style.strokeDashoffset = 46 * (1 - k), 'out2');
+  });
+};
+
+TPL.scale = (root, d, t0, t1, S) => {
+  headline(root, S, d.title, t0 + .1, S.long ? 150 : 420);
+  const items = (d.items || []).slice(0, 6), n = Math.max(2, items.length);
+  const target = clamp((parseInt(plain(d.number || '1'), 10) || 1) - 1, 0, n - 1);
+  const W = S.long ? 1400 : 940, x0 = S.W / 2 - W / 2, y = S.long ? 560 : 860, seg = W / n;
+  const track = h('div', 'a', null, `left:${x0}px; top:${y}px; width:${W}px; height:26px; border-radius:13px; background:linear-gradient(90deg, var(--ok), var(--warn), var(--bad)); box-shadow:0 0 20px rgba(255,180,90,.35)`);
+  root.appendChild(track); tw(track, 'sx', 0, 1, t0 + .4, .8, 'expo'); tw(track, 'o', 0, 1, t0 + .4, .3, 'out2');
+  track.style.transformOrigin = '0 50%';
+  items.forEach((t, i) => {
+    const lb = h('div', 'a t-title', esc(plain(t)), `left:${x0 + i * seg}px; width:${seg}px; top:${y + 60}px; font-size:${S.long ? 36 : 34}px; color:${i === target ? 'var(--text)' : 'var(--sub)'}`);
+    root.appendChild(lb); rise(lb, t0 + .7 + i * .12, 14);
+  });
+  const mk = h('div', 'a', `<svg width="64" height="70" viewBox="0 0 64 70"><path d="M32 66 L6 22 Q32 -8 58 22 Z" fill="#fff" style="filter:drop-shadow(0 0 12px rgba(255,255,255,.9))"/></svg>`, `left:${x0 - 32}px; top:${y - 80}px`);
+  root.appendChild(mk);
+  tw(mk, 'o', 0, 1, t0 + 1.1, .3, 'out2');
+  tw(mk, 'x', 0, seg * (target + .5), t0 + 1.2, 1.2, 'back');
+};
+
+TPL.quiz = (root, d, t0, t1, S) => {
+  headline(root, S, d.title, t0 + .1, S.long ? 110 : 330);
+  const items = (d.items || []).slice(0, 4), n = Math.max(1, items.length);
+  const ans = clamp((parseInt(plain(d.number || '1'), 10) || 1) - 1, 0, n - 1);
+  const W = S.long ? 1100 : 900, rh = S.long ? 120 : 140, gap = 24, y0 = (S.long ? 560 : 860) - (n * rh + (n - 1) * gap) / 2;
+  const reveal = t0 + Math.max(1.6, (t1 - t0) * .55);
+  items.forEach((t, i) => {
+    const c = h('div', 'a card row', null, `left:${S.W / 2 - W / 2}px; top:${y0 + i * (rh + gap)}px; width:${W}px; height:${rh}px; padding:0 40px; gap:28px`);
+    c.innerHTML = `<div style="font-family:var(--font); font-weight:900; font-size:${S.long ? 44 : 50}px; color:var(--accent); width:60px">${'ABCD'[i]}</div><div style="font-size:${S.long ? 42 : 48}px; font-weight:800">${rich(t)}</div>`;
+    root.appendChild(c); slide(c, t0 + .5 + i * .2, 50);
+    if (i === ans) fn(reveal, .6, k => { c.style.borderColor = `rgba(91,227,164,${.4 + .6 * k})`; c.style.boxShadow = `0 0 ${20 + 30 * k}px rgba(91,227,164,${.25 + .45 * k})`; }, 'out2');
+    else tw(c, 'o', 1, .35, reveal, .5, 'out2');
+  });
+};
+
+TPL.chat = (root, d, t0, t1, S) => {
+  const W = S.long ? 720 : 860, H = S.long ? 760 : 1000, x = S.W / 2 - W / 2, y = S.long ? 120 : 330;
+  const ph = h('div', 'a card', null, `left:${x}px; top:${y}px; width:${W}px; height:${H}px; padding:28px; overflow:hidden`);
+  ph.innerHTML = `<div class="t-title" style="font-size:${S.long ? 36 : 42}px; padding-bottom:18px; border-bottom:1px solid color-mix(in srgb, var(--title) 18%, transparent); margin-bottom:24px">${rich(d.title || '대화')}</div>`;
+  root.appendChild(ph); pop(ph, t0 + .1, .7, .92);
+  if (S.long) tw(ph, 'ry', 10, 4, t0 + .1, 1.4, 'out3');
+  const items = (d.items || []).slice(0, 6), step = Math.min(1.1, Math.max(.5, (t1 - t0 - 1.0) / Math.max(1, items.length)));
+  items.forEach((t, i) => {
+    const me = i % 2 === 1;
+    const b = h('div', null, rich(t), `max-width:78%; margin:${me ? '0 0 22px auto' : '0 auto 22px 0'}; padding:18px 26px; border-radius:26px; font-size:${S.long ? 34 : 40}px; font-weight:700; width:fit-content;
+      ${me ? 'background:linear-gradient(180deg, var(--glow2), var(--glow1)); box-shadow:0 0 18px var(--halo);' : 'background:rgba(255,255,255,.08); border:1px solid var(--line);'}`);
+    ph.appendChild(b);
+    const tt = (d.cues && d.cues[i] != null) ? d.cues[i] : t0 + .6 + i * step;
+    pop(b, tt, .55, .8);
+  });
+};
+
+TPL.alert = (root, d, t0, t1, S) => {
+  const cy = S.long ? 420 : 800;
+  const ic = h('div', 'a', `<svg width="220" height="200" viewBox="0 0 220 200"><path d="M110 12 L210 188 H10 Z" fill="rgba(255,181,71,.12)" stroke="var(--warn)" stroke-width="10" stroke-linejoin="round" style="filter:drop-shadow(0 0 18px rgba(255,181,71,.8))"/>
+     <rect x="100" y="70" width="20" height="62" rx="10" fill="var(--warn)"/><circle cx="110" cy="156" r="12" fill="var(--warn)"/></svg>`, `left:${S.W / 2 - 110}px; top:${cy - 230}px`);
+  root.appendChild(ic); pop(ic, t0 + .1, .8, .6);
+  fn(t0 + .9, Math.max(.1, t1 - t0 - .9), k => { const pul = 1 + .05 * Math.sin(k * (t1 - t0) * 6); ic.style.transform = `scale(${pul})`; });
+  const tt = h('div', 'a t-title center', null, `top:${cy + 10}px; font-size:${S.long ? 86 : 96}px; padding:0 100px; white-space:normal`);
+  root.appendChild(tt);
+  const e2 = words(tt, d.title || '', t0 + .45, .09);
+  if (d.number) { const s = h('div', 'a center muted', esc(plain(d.number)), `top:${cy + (S.long ? 150 : 260)}px; font-size:${S.long ? 38 : 44}px; font-weight:700`); root.appendChild(s); rise(s, e2 + .1, 16); }
+};
+TPL.warning = TPL.alert;
+
+TPL.cta = (root, d, t0, t1, S) => {
+  const name = (C.brand && C.brand.name) || '';
+  const cy = S.long ? 430 : 820;
+  if (C.brand && C.brand.logo) { const lg = h('div', 'a', `<img src="${C.brand.logo}" style="width:${S.long ? 150 : 180}px; height:${S.long ? 150 : 180}px; border-radius:50%; box-shadow:0 0 40px var(--halo)">`, `left:${S.W / 2 - (S.long ? 75 : 90)}px; top:${cy - (S.long ? 260 : 320)}px`); root.appendChild(lg); pop(lg, t0 + .1, .8, .7); }
+  const nm = h('div', 'a t-title center glow', esc(name), `top:${cy - 70}px; font-size:${S.long ? 110 : 120}px`);
+  root.appendChild(nm); pop(nm, t0 + .25, .8, .85);
+  const line = h('div', 'a t-title center', rich(d.title || ''), `top:${cy + (S.long ? 90 : 120)}px; font-size:${S.long ? 46 : 54}px; padding:0 100px; white-space:normal`);
+  root.appendChild(line); rise(line, t0 + .7, 18);
+  const sub = h('div', 'a center', `<span class="pill" style="font-size:${S.long ? 36 : 44}px">구독 · 좋아요</span>`, `top:${cy + (S.long ? 190 : 290)}px`);
+  root.appendChild(sub); rise(sub, t0 + 1.1, 18);
+  const b = C.brand || {};
+  if (b.contact) {   // 문의처(오픈채팅 이름) — 주소는 설명란에 있다
+    const ct = h('div', 'a center', `<span class="pill" style="font-size:${S.long ? 32 : 38}px">${esc(b.contact_label || '오픈채팅')} <b>${esc(b.contact)}</b><span class="muted" style="font-weight:600"> · 설명란 링크</span></span>`,
+      `top:${cy + (S.long ? 290 : 420)}px`);
+    root.appendChild(ct); rise(ct, t0 + 1.5, 18);
+  }
+};
+
+TPL.image = (root, d, t0, t1, S) => {
+  // 0.6.1: 롱폼 틀은 16:9(1424x801) — 16:9 그림(캡처·장면 그림)이 위아래로 잘리지 않고, 틀 아래가 자막·장 이름 자리와 겹치지 않는다
+  const W = S.long ? 1424 : 960, H = S.long ? 801 : 1060, x = S.W / 2 - W / 2, y = S.long ? 58 : 290;
+  const fr = h('div', 'a card', null, `left:${x}px; top:${y}px; width:${W}px; height:${H}px; overflow:hidden; padding:0`);
+  // 0.6.3 보완: fit 'contain' — 넣은 그림(캡처)이 틀과 비율이 많이 다르면 자르지 않고 통째로, 뒤에는 같은 그림을 흐리게
+  const contain = d.fit === 'contain';
+  const img = h('div', null, null, contain
+    ? `position:absolute; inset:3%; background:url('${d.src}') center/contain no-repeat; will-change:transform`
+    : `position:absolute; inset:-1%; background:#0b0d12 url('${d.src}') center/cover no-repeat; will-change:transform`);
+  const shade = h('div', null, null, `position:absolute; inset:0; background:linear-gradient(180deg, rgba(0,0,0,.0) ${d.title ? 62 : 74}%, rgba(5,8,16,${d.title ? .5 : .28}))`);
+  if (contain) fr.append(h('div', null, null, `position:absolute; inset:-6%; background:#0b0d12 url('${d.src}') center/cover no-repeat; filter:blur(24px) brightness(.45)`));
+  fr.append(img, shade); root.appendChild(fr);
+  pop(fr, t0 + .05, .9, .94);
+  if (S.long) tw(fr, 'ry', 6, 1.5, t0 + .05, Math.max(1.5, t1 - t0), 'out3');
+  // 카메라는 살짝만(캡처 화면 가장자리 글자가 잘리지 않게). 'still'(멈춤)은 그대로 둔다
+  const cam = d.camera || 'zoom_in', dur = Math.max(.5, t1 - t0 + 1);
+  fn(t0, dur, k => {
+    let s = 1.02, x = 0, y = 0;
+    if (cam === 'zoom_in') s = 1.02 + .07 * k; else if (cam === 'zoom_out') s = 1.09 - .07 * k;
+    else if (cam === 'pan_left') { s = 1.08; x = 2.5 - 5 * k; } else if (cam === 'pan_right') { s = 1.08; x = -2.5 + 5 * k; }
+    else if (cam === 'pan_up') { s = 1.08; y = 2.5 - 5 * k; } else if (cam === 'pan_down') { s = 1.08; y = -2.5 + 5 * k; }
+    else if (cam === 'still') s = 1.0;
+    img.style.transform = `translate(${x}%, ${y}%) scale(${s})`;
+  }, 'inout3');
+  if (d.title) {
+    const tl = h('div', 'a pill', rich(d.title), `left:${x + 40}px; top:${y + H - (S.long ? 110 : 130)}px; font-size:${S.long ? 40 : 46}px`);
+    root.appendChild(tl); slide(tl, t0 + .6, -40);
+  }
+};
+
+TPL.applist = (root, d, t0, t1, S) => {
+  // items: "의정부 → 부산 | 150,000 | 계산서" 처럼 | 로 나눈 줄(이름 | 값 | 꼬리표)
+  const W = S.long ? 760 : 900, n = Math.min(7, (d.items || []).length), rh = S.long ? 86 : 112;
+  const H = 120 + n * (rh + 12), x = S.long ? S.W / 2 - W / 2 - 260 : S.W / 2 - W / 2, y = (S.long ? 470 : 820) - H / 2;
+  const app = h('div', 'a card', null, `left:${x}px; top:${y}px; width:${W}px; height:${H}px; padding:24px 24px`);
+  app.innerHTML = `<div class="row" style="justify-content:space-between; font-size:${S.long ? 32 : 38}px; font-weight:900; margin-bottom:16px"><span>${rich(d.title || '목록')}</span><span class="muted" style="font-size:.6em">예시 화면</span></div>`;
+  root.appendChild(app); pop(app, t0 + .1, .8, .92);
+  if (S.long) tw(app, 'ry', 10, 4, t0 + .1, 1.6, 'out3');
+  (d.items || []).slice(0, n).forEach((raw, i) => {
+    const [a, b, c] = String(raw).split('|').map(s => (s || '').trim());
+    const r = h('div', 'row', null, `position:relative; height:${rh}px; margin-bottom:12px; border-radius:16px; background:rgba(255,255,255,.04); border:1px solid color-mix(in srgb, var(--title) 16%, transparent); padding:0 22px; gap:16px`);
+    r.innerHTML = `<span style="flex:1; font-size:${S.long ? 30 : 36}px; font-weight:800; white-space:nowrap">${rich(a)}</span>` +
+      (c ? `<span style="font-size:${S.long ? 22 : 26}px; padding:6px 14px; border-radius:10px; border:1px solid rgba(142,197,255,.6); color:var(--accent)">${esc(c)}</span>` : '') +
+      `<span style="font-size:${S.long ? 30 : 36}px; font-weight:900; color:var(--accent); white-space:nowrap">${esc(b || '')}</span>`;
+    app.appendChild(r); rise(r, t0 + .5 + i * .18, 14, .45);
+  });
+  if (d.number && S.long) { const p = h('div', 'a pill', rich(d.number), `left:${x + W + 80}px; top:${y + H / 2 - 40}px; font-size:40px`); root.appendChild(p); slide(p, t0 + 1.4, 50); }
+};
+
+// 지도: 도시 위치(경도·위도)를 화면에 놓고 경로를 그린다(해안선 없이 점·선·격자)
+const CITY = { '서울': [126.98, 37.57], '의정부': [127.05, 37.74], '포천': [127.2, 37.89], '양주': [127.05, 37.79], '노원': [127.06, 37.65], '성수': [127.06, 37.54],
+  '강남': [127.03, 37.5], '인천': [126.7, 37.46], '수원': [127.03, 37.26], '경기 광주': [127.26, 37.41], '광주(경기)': [127.26, 37.41], '성남': [127.13, 37.42], '용인': [127.18, 37.24],
+  '하남': [127.21, 37.54], '구리': [127.13, 37.59], '남양주': [127.22, 37.64], '고양': [126.83, 37.66], '파주': [126.78, 37.76], '김포': [126.72, 37.62], '부천': [126.78, 37.5],
+  '안산': [126.83, 37.32], '평택': [127.11, 36.99], '화성': [126.83, 37.2], '이천': [127.44, 37.27], '천안': [127.15, 36.81], '청주': [127.49, 36.64], '대전': [127.38, 36.35],
+  '세종': [127.29, 36.48], '원주': [127.92, 37.34], '춘천': [127.73, 37.88], '강릉': [128.88, 37.75], '전주': [127.15, 35.82], '광주': [126.85, 35.16], '대구': [128.6, 35.87],
+  '울산': [129.31, 35.54], '부산': [129.08, 35.18], '창원': [128.68, 35.23], '포항': [129.34, 36.02], '구미': [128.34, 36.12], '목포': [126.39, 34.81], '여수': [127.66, 34.76] };
+TPL.map = (root, d, t0, t1, S) => {
+  headline(root, S, d.title, t0 + .1, S.long ? 70 : 300);
+  const names = (d.items || []).map(x => plain(x).trim()).filter(Boolean).slice(0, 8);
+  const known = names.map(n => CITY[n] || CITY[n.replace(/시$/, '')] || null);
+  const pts0 = known.filter(Boolean);
+  let lo0 = 126.3, lo1 = 129.5, la0 = 34.6, la1 = 38.2;
+  if (pts0.length >= 2) {
+    lo0 = Math.min(...pts0.map(p => p[0])); lo1 = Math.max(...pts0.map(p => p[0])); la0 = Math.min(...pts0.map(p => p[1])); la1 = Math.max(...pts0.map(p => p[1]));
+    const pl = Math.max(.25, (lo1 - lo0) * .25), pa = Math.max(.2, (la1 - la0) * .25); lo0 -= pl; lo1 += pl; la0 -= pa; la1 += pa;
+  }
+  const box = S.long ? { x: 260, y: 180, w: 1400, h: 640 } : { x: 110, y: 430, w: 860, h: 760 };
+  const kx = box.w / (lo1 - lo0), ky = box.h / ((la1 - la0) * 1.25), k = Math.min(kx, ky);
+  const cx = box.x + box.w / 2, cy = box.y + box.h / 2, mlo = (lo0 + lo1) / 2, mla = (la0 + la1) / 2;
+  const P = names.map((n, i) => { const c = known[i]; if (!c) return { x: box.x + box.w * (i + .5) / names.length, y: cy, n }; return { x: cx + (c[0] - mlo) * k, y: cy - (c[1] - mla) * k * 1.25, n }; });
+  const grid = h('div', 'a', null, `left:${box.x - 40}px; top:${box.y - 40}px; width:${box.w + 80}px; height:${box.h + 80}px; border-radius:28px; border:1px solid color-mix(in srgb, var(--title) 18%, transparent);
+    background-image: linear-gradient(color-mix(in srgb, var(--title) 7%, transparent) 1px, transparent 1px), linear-gradient(90deg, color-mix(in srgb, var(--title) 7%, transparent) 1px, transparent 1px); background-size: 60px 60px;`);
+  root.appendChild(grid); tw(grid, 'o', 0, 1, t0 + .1, .6, 'out2');
+  let path = '', L = 0;
+  P.forEach((p, i) => { path += (i ? ' L ' : 'M ') + p.x + ' ' + p.y; if (i) L += Math.hypot(p.x - P[i - 1].x, p.y - P[i - 1].y); });
+  const svg = h('div', 'a', `<svg width="${S.W}" height="${S.H}"><path class="rt" d="${path}" fill="none" stroke="var(--accent)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"
+    stroke-dasharray="${L}" stroke-dashoffset="${L}" style="filter:drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 95%, transparent))"/></svg>`, `left:0; top:0`);
+  root.appendChild(svg);
+  const rt = svg.querySelector('.rt');
+  const dur = Math.max(1.2, Math.min(3.5, (t1 - t0) * .55));
+  fn(t0 + .6, dur, k => rt.style.strokeDashoffset = L * (1 - k), 'inout3');
+  let acc = 0;
+  P.forEach((p, i) => {
+    if (i) acc += Math.hypot(p.x - P[i - 1].x, p.y - P[i - 1].y);
+    const at = t0 + .6 + dur * (L ? acc / L : i / Math.max(1, P.length - 1));
+    const dot = h('div', 'a', `<div style="width:30px; height:30px; border-radius:50%; background:#fff; box-shadow:0 0 18px var(--accent), 0 0 4px #fff"></div>`, `left:${p.x - 15}px; top:${p.y - 15}px`);
+    const lb = h('div', 'a pill', esc(p.n), `left:${p.x + 26}px; top:${p.y - 34}px; font-size:${S.long ? 30 : 34}px`);
+    root.append(dot, lb); pop(dot, at - .1, .5, .3); slide(lb, at, 20, .5);
+  });
+  if (d.number) { const nb = h('div', 'a pill', rich(d.number), `left:${S.long ? box.x + box.w - 360 : box.x + 40}px; top:${S.long ? box.y + box.h - 30 : box.y + box.h + 50}px; font-size:${S.long ? 40 : 44}px`); root.appendChild(nb); rise(nb, t0 + .6 + dur, 16); }
+};
+
+// 현장 영상(촬영본·화면 녹화): 유리 창 안에서 재생. 틀마다 정확한 시각으로 맞춘 뒤 찍는다(seekAsync)
+const VIDS = [];
+TPL.footage = (root, d, t0, t1, S) => {
+  const W = S.long ? 1440 : 960, H = S.long ? 760 : 1060, x = S.W / 2 - W / 2, y = S.long ? 70 : 290;
+  const fr = h('div', 'a card', null, `left:${x}px; top:${y}px; width:${W}px; height:${H}px; overflow:hidden; padding:0`);
+  const v = document.createElement('video');
+  v.src = d.src; v.muted = true; v.preload = 'auto'; v.playsInline = true;
+  v.setAttribute('style', 'position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:#0b0d12');
+  const shade = h('div', null, null, 'position:absolute; inset:0; background:linear-gradient(180deg, rgba(0,0,0,0) 55%, rgba(5,8,16,.55))');
+  fr.append(v, shade); root.appendChild(fr);
+  pop(fr, t0 + .05, .9, .94);
+  if (S.long) tw(fr, 'ry', 6, 1.5, t0 + .05, Math.max(1.5, t1 - t0), 'out3');
+  VIDS.push({ v, t0, t1, off: d.offset || 0 });
+  if (d.title) { const tl = h('div', 'a pill', rich(d.title), `left:${x + 40}px; top:${y + H - (S.long ? 110 : 130)}px; font-size:${S.long ? 40 : 46}px`); root.appendChild(tl); slide(tl, t0 + .6, -40); }
+};
+async function seekAsync(t) {
+  for (const it of VIDS) {
+    if (t < it.t0 - 1.2 || t > it.t1 + 1.2) continue;
+    const dur = it.v.duration || 0;
+    if (!dur) continue;
+    let target = it.off + Math.max(0, t - it.t0);
+    if (dur > .5) target = target % (dur - .05);
+    if (Math.abs(it.v.currentTime - target) > .004) {
+      await new Promise(r => { let ok = false; const done = () => { if (ok) return; ok = true; it.v.removeEventListener('seeked', done); r(); };
+        it.v.addEventListener('seeked', done); it.v.currentTime = target; setTimeout(done, 1500); });
+    }
+  }
+  return seek(t);
+}
+window.seekAsync = seekAsync;
+
+TPL.keyword = TPL.title; TPL.counter = TPL.stat;
+
+// ==================================================================== 0.6.1 디자인 A
+// 롱폼(가로)은 '실제 화면처럼' 다시 그린다: 큰 제목은 굵게·핵심만 노란색, 대화는 카카오톡 대화방, 목록은 휴대폰 앱 화면,
+// 전화는 전화 오는 화면, 순서는 그림 카드 사다리, 숫자·막대는 크고 또렷하게. 쇼츠(세로)는 대화·앱·전화만 휴대폰으로 바꾸고 나머지는 예전 그대로.
+const OLD = Object.assign({}, TPL);
+
+// 낱말에 맞는 그림(선 아이콘). 없으면 숫자 배지
+const ICONS = [
+  [/오토바이|바이크|이륜/, '<circle cx="13" cy="45" r="9"/><circle cx="51" cy="45" r="9"/><path d="M13 45 L22 33 H36 L42 24 H50 M46 24 L51 45 M22 33 L18 26 H10"/><path d="M24 36 H38 L34 45 H26 Z" fill="currentColor"/>'],
+  [/다마스|밴|승합/, '<path d="M6 44 V24 Q6 16 14 16 H42 Q48 16 51 22 L58 34 V44 Z"/><path d="M14 22 H28 V30 H14 Z M33 22 H45 L49 30 H33 Z"/><circle cx="17" cy="45" r="6"/><circle cx="47" cy="45" r="6"/>'],
+  [/라보|1톤|1\.4톤|트럭|화물|대형/, '<path d="M4 44 V20 Q4 16 8 16 H24 Q28 16 30 20 L34 28 V44 Z"/><path d="M34 26 H60 V44 H34"/><circle cx="14" cy="46" r="6"/><circle cx="50" cy="46" r="6"/>'],
+  [/승용|플렉스|SUV|카니발|스타렉스|자가용|내 차|차량|차종|자동차|같은 차/, '<path d="M8 40 L13 26 Q15 20 21 20 H43 Q49 20 51 26 L56 40"/><path d="M6 40 H58 V50 H6 Z"/><circle cx="17" cy="51" r="5"/><circle cx="47" cy="51" r="5"/>'],
+  [/회사|사무실|업체|거래처|가게|인쇄/, '<path d="M12 56 V12 H40 V56 M40 26 H54 V56 M6 56 H60"/><path d="M19 20 H23 M29 20 H33 M19 30 H23 M29 30 H33 M19 40 H23 M29 40 H33 M46 34 H48 M46 44 H48"/>'],
+  [/전화|콜|연락|복귀/, '<path d="M20 8 L28 20 L22 26 Q26 36 38 42 L44 36 L56 44 L50 54 Q30 56 16 38 Q8 26 10 14 Z"/>'],
+  [/계산서|세금|사업자|서류|등록증|신고|업종/, '<path d="M16 6 H40 L50 16 V58 H16 Z M40 6 V16 H50"/><path d="M23 28 H43 M23 37 H43 M23 46 H35"/>'],
+  [/정산|매출|돈|원|입금|수익|비용|가격/, '<circle cx="32" cy="32" r="24"/><path d="M21 22 L26 42 L32 26 L38 42 L43 22 M19 31 H45"/>'],
+  [/지도|동네|네이버|위치|플레이스|검색/, '<path d="M32 58 Q14 38 14 25 A18 18 0 0 1 50 25 Q50 38 32 58 Z"/><circle cx="32" cy="25" r="7"/>'],
+  [/한 달|달치|월말|매달|매월|일정/, '<rect x="8" y="12" width="48" height="44" rx="6"/><path d="M8 24 H56 M20 6 V16 M44 6 V16 M18 34 H26 M30 34 H38 M42 34 H48 M18 44 H26 M30 44 H38"/>'],
+  [/아침|저녁|시간|하루|매일|오늘|낮|밤/, '<circle cx="32" cy="32" r="24"/><path d="M32 18 V32 L42 38"/>'],
+  [/배송|물건|짐|오더|요청|상자/, '<path d="M8 20 L32 8 L56 20 V46 L32 58 L8 46 Z"/><path d="M8 20 L32 32 L56 20 M32 32 V58"/>'],
+  [/보험|사고|안전/, '<path d="M32 6 L54 14 V30 Q54 48 32 58 Q10 48 10 30 V14 Z"/><path d="M22 32 L29 39 L43 25"/>'],
+  [/기사|사람|손님|고객|사장/, '<circle cx="32" cy="20" r="10"/><path d="M12 56 Q14 36 32 36 Q50 36 52 56"/>'],
+];
+function iconFor(text) {
+  const t = plain(text || '');
+  for (const [re, body] of ICONS) if (re.test(t)) return `<svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+  return '';
+}
+
+// 왼쪽 위 큰 제목(작은 머리말 + 큰 글자). 돌려주는 값: 다 나온 시각
+function headL(root, text, t0, opt = {}) {
+  if (!text) return t0;
+  const x = opt.x || 120, y = opt.y || 150, w = opt.w || 1680, fs = opt.size || 92;
+  const el = h('div', 'a big', null, `left:${x}px; top:${y}px; width:${w}px; font-size:${fs}px; white-space:normal`);
+  root.appendChild(el);
+  return words(el, text, t0, .07);
+}
+function kicker(root, text, t0, x, y, fs = 38) {
+  if (!text) return;
+  const el = h('div', 'a kick', rich(text), `left:${x}px; top:${y}px; font-size:${fs}px; white-space:nowrap`);
+  root.appendChild(el); rise(el, t0, 16);
+}
+function softLine(root, text, t0, x, y, w, fs = 34) {
+  if (!text) return;
+  const el = h('div', 'a soft', rich(text), `left:${x}px; top:${y}px; width:${w}px; font-size:${fs}px; white-space:normal`);
+  root.appendChild(el); rise(el, t0, 16);
+}
+
+// 휴대폰 틀: 돌려주는 값 { ph, scr }
+function phoneBox(root, x, y, w, hgt, t0, tilt = 0, dark = false, time = '') {
+  const ph = h('div', 'phone a', null, `left:${x}px; top:${y}px; width:${w}px; height:${hgt}px`);
+  const scr = h('div', 'scr', null, dark ? 'background:#121A2B; color:#fff' : '');
+  scr.appendChild(h('div', 'isl'));
+  const tm = time || (C && C.clock) || '오후 2:16';
+  scr.appendChild(h('div', 'stb', `<span>${esc(tm)}</span><span>5G<span class="bt"></span></span>`, dark ? 'color:#fff' : ''));
+  ph.appendChild(scr); root.appendChild(ph);
+  pop(ph, t0, .9, .9);
+  tw(ph, 'y', 40, 0, t0, 1.0, 'expo');
+  if (tilt) tw(ph, 'rz', tilt * 1.8, tilt, t0, 1.2, 'out3');
+  return { ph, scr };
+}
+
+// 말 주인 나누기: '나: 말' → 오른쪽(노란 말풍선), '사장님: 말' → 왼쪽(이름 붙은 흰 말풍선)
+const ME = /^(나|저|내가|기사|기사님|나\(기사\)|본인)$/;
+function speaker(raw, i) {
+  const s = plain(raw).trim();
+  const m = s.match(/^([^:：]{1,14})\s*[:：]\s*(.+)$/);
+  if (m) { const who = m[1].trim(); return { me: ME.test(who), who, text: m[2].trim(), named: true }; }
+  return { me: i % 2 === 1, who: '', text: s, named: false };
+}
+const PF = '<svg viewBox="0 0 24 24" width="28" height="28"><circle cx="12" cy="9" r="5" fill="#fff" opacity=".92"/><path d="M3 22c1.5-5 5-7 9-7s7.5 2 9 7z" fill="#fff" opacity=".92"/></svg>';
+
+TPL.chat = (root, d, t0, t1, S) => {
+  const items = (d.items || []).slice(0, 6).map((x, i) => speaker(x, i));
+  const other = (items.find(x => !x.me && x.who) || {}).who || '';
+  const room = plain(d.number || '') || other || plain(d.title || '대화');
+  let x, y, w, hh;
+  if (S.long) {
+    w = 410; hh = 830; x = 1300; y = 48;
+    headL(root, d.title || '', t0 + .15, { x: 120, y: 300, w: 1040, size: 86 });
+    const nt = h('div', 'a', '※ 이해를 돕기 위해 다시 꾸민 대화예요', 'left:124px; top:820px; font-size:24px; font-weight:600; color:rgba(255,255,255,.5)');
+    root.appendChild(nt); rise(nt, t0 + .8, 10);
+  } else { w = 600; hh = 1180; x = S.W / 2 - w / 2; y = 300; }
+  const { scr } = phoneBox(root, x, y, w, hh, t0 + .05, S.long ? -1.5 : 0);
+  const kt = h('div', 'kt'); scr.appendChild(kt);
+  kt.appendChild(h('div', 'stb', scr.querySelector('.stb').innerHTML));
+  scr.querySelector('.stb').remove();
+  kt.appendChild(h('div', 'kt-h', `<span class="bk">‹</span><span class="nm">${esc(room)}</span><span style="opacity:.55; font-size:20px">⌕ ☰</span>`));
+  const body = h('div', 'kt-b'); kt.appendChild(body);
+  body.appendChild(h('div', 'kt-d', esc(C.today || '오늘')));
+  kt.appendChild(h('div', 'kt-i', '<div class="p">+</div><div class="f"></div>'));
+  const step = Math.min(1.1, Math.max(.5, (t1 - t0 - 1.0) / Math.max(1, items.length)));
+  let mins = 14;
+  items.forEach((m, i) => {
+    const tm = `오후 2:${String(mins + i).padStart(2, '0')}`;
+    let el;
+    if (m.me) {
+      el = h('div', 'km me', `<div class="kmeta">${i === items.length - 1 ? '<span class="n">1</span>' : ''}<span>${tm}</span></div><div class="kbub">${esc(m.text)}</div>`);
+    } else {
+      el = h('div', 'km', `<div class="kpf">${PF}</div><div>${m.who ? `<div class="kwho">${esc(m.who)}</div>` : ''}<div style="display:flex; align-items:flex-end; gap:6px"><div class="kbub">${esc(m.text)}</div><div class="kmeta"><span>${tm}</span></div></div></div>`);
+    }
+    body.appendChild(el);
+    const tt = (d.cues && d.cues[i] != null) ? d.cues[i] : t0 + .7 + i * step;
+    pop(el, tt, .45, .86);
+  });
+};
+
+TPL.applist = (root, d, t0, t1, S) => {
+  // items: '이름 | 값 | 꼬리표' — 휴대폰 앱 목록처럼
+  const items = (d.items || []).slice(0, 8);
+  let x, y, w, hh;
+  if (S.long) {
+    w = 410; hh = 830; x = 1300; y = 48;
+    headL(root, d.title || '', t0 + .15, { x: 120, y: 300, w: 1040, size: 86 });
+    if (d.number) { const nb = h('div', 'a chip', rich(d.number), 'left:124px; top:620px; font-size:36px; background:var(--hl); color:#111'); root.appendChild(nb); rise(nb, t0 + 1.0, 14); }
+  } else { w = 600; hh = 1180; x = S.W / 2 - w / 2; y = 300; }
+  const { scr } = phoneBox(root, x, y, w, hh, t0 + .05, S.long ? -1.5 : 0);
+  scr.appendChild(h('div', 'ap-h', esc(plain(d.title || '목록'))));
+  items.forEach((raw, i) => {
+    const [a, b, c] = String(raw).split('|').map(z => plain(z || '').trim());
+    const r = h('div', 'ap-r', `<span class="a1">${esc(a)}</span>${c ? `<span class="tg">${esc(c)}</span>` : ''}<span class="vl">${esc(b || '')}</span>`);
+    scr.appendChild(r);
+    const tt = (d.cues && d.cues[i] != null) ? d.cues[i] : t0 + .5 + i * .18;
+    rise(r, tt, 12, .45);
+  });
+};
+
+TPL.call = (root, d, t0, t1, S) => {
+  // 전화가 걸려 오는 화면: items[0] 거는 사람, items[1] 작은 설명, title 옆에 띄울 큰 말, number 그 아래 한마디
+  const it = (d.items || []).map(z => plain(z).trim());
+  let x, y, w, hh;
+  if (S.long) {
+    w = 410; hh = 830; x = 1300; y = 48;
+    const tEnd = headL(root, d.title || '', t0 + .15, { x: 120, y: 300, w: 1040, size: 92 });
+    if (d.number) softLine(root, d.number, tEnd + .15, 124, 620, 1000, 36);
+  } else { w = 600; hh = 1180; x = S.W / 2 - w / 2; y = 300; }
+  for (const [k, op] of [[1.25, .35], [1.55, .18]]) {
+    const r = w * k;
+    const ring = h('div', 'a', null, `left:${x + w / 2 - r / 2}px; top:${y + hh * .42 - r / 2}px; width:${r}px; height:${r}px; border-radius:50%; border:3px solid rgba(32,192,92,${op})`);
+    root.appendChild(ring); tw(ring, 'o', 0, 1, t0 + .6, .5, 'out2');
+    fn(t0 + .6, Math.max(.5, t1 - t0), q => { const s2 = 1 + .06 * Math.sin(q * (t1 - t0) * 5); ring.style.transform = `scale(${s2})`; });
+  }
+  const { scr } = phoneBox(root, x, y, w, hh, t0 + .05, 0, true, '오전 7:52');
+  const cl = h('div', 'cl'); scr.appendChild(cl);
+  cl.appendChild(h('div', 'stb', scr.querySelector('.stb').innerHTML, 'color:#fff; width:100%'));
+  scr.querySelector('.stb').remove();
+  const src = it[1] || '';
+  cl.appendChild(h('div', 'src', src ? esc(src) : '전화 수신'));
+  cl.appendChild(h('div', 'num', esc(it[0] || '010-****-****')));
+  cl.appendChild(h('div', 'lbl', esc(it[2] || '휴대전화')));
+  cl.appendChild(h('div', 'btns', `<div class="btn" style="background:#FF3B30"><svg viewBox="0 0 24 24" width="40" height="40"><path d="M3 15c5-5 13-5 18 0l-2.5 3-4-1.5v-2.5c-2-.6-3-.6-5 0v2.5L5.5 18z" fill="#fff"/></svg></div>
+    <div class="btn" style="background:#20C05C"><svg viewBox="0 0 24 24" width="40" height="40"><path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z" fill="#fff"/></svg></div>`));
+};
+
+// 이름 카드(명함처럼 2~4장): items 에 상호(강조는 *말*), number 에 카드 아래 작은 설명, title 에 위 큰 말
+TPL.cards = (root, d, t0, t1, S) => {
+  const items = (d.items || []).map(z => String(z).split('|')[0].trim()).filter(Boolean).slice(0, 4);
+  const n = Math.max(1, items.length);
+  if (S.long) headL(root, d.title || '', t0 + .1, { x: 120, y: 150, size: 84 });
+  else headline(root, S, d.title, t0 + .1, 330);
+  const W = S.long ? (n >= 4 ? 400 : 500) : 800, H = S.long ? 300 : 250, gap = S.long ? 46 : 40;
+  const truck = '<svg viewBox="0 0 64 64" width="42" height="42" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 44 V20 Q4 16 8 16 H24 Q28 16 30 20 L34 28 V44 Z"/><path d="M34 26 H60 V44 H34"/><circle cx="14" cy="46" r="6"/><circle cx="50" cy="46" r="6"/></svg>';
+  const sub = plain(d.number || '');
+  items.forEach((t, i) => {
+    let x, y, rot;
+    if (S.long) { x = S.W / 2 - (n * W + (n - 1) * gap) / 2 + i * (W + gap); y = 400 + (i % 2 ? 26 : 0); rot = (i - (n - 1) / 2) * 2.2; }
+    else { x = S.W / 2 - W / 2; y = 560 + i * (H + gap); rot = 0; }
+    const c = h('div', 'a ncard', `<div class="lg">${truck}</div>
+      <div class="nm" style="font-size:${Math.max(30, Math.min(S.long ? 60 : 66, Math.floor((W - 180) / (plain(t).length * 0.98))))}px; padding-right:70px; white-space:nowrap">${rich(t)}</div>
+      ${sub ? `<div class="sb" style="font-size:${S.long ? 26 : 30}px">${esc(sub)}</div>` : ''}
+      <div class="tel" style="font-size:${S.long ? 26 : 30}px"><span style="color:#2F6BFF">☎</span>010-****-****</div>`,
+      `left:${x}px; top:${y}px; width:${W}px; height:${H}px`);
+    root.appendChild(c);
+    const tt = (d.cues && d.cues[i] != null) ? d.cues[i] : t0 + .5 + i * .45;
+    pop(c, tt, .75, .86);
+    tw(c, 'rz', rot * 3, rot, tt, 1.0, 'out3');
+  });
+};
+
+// ---- 롱폼만 새로: 큰 제목
+TPL.title = (root, d, t0, t1, S) => {
+  if (!S.long) return OLD.title(root, d, t0, t1, S);
+  const wrap = h('div', 'a big', null, `left:160px; top:0; width:${S.W - 320}px; height:${S.H - 140}px; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center`);
+  const h1 = h('div', null, null, 'font-size:128px; line-height:1.08');
+  wrap.appendChild(h1);
+  root.appendChild(wrap);
+  const tEnd = words(h1, d.title || '', t0 + .2, .085);
+  const bar = h('div', 'a', null, `left:${S.W / 2 - 70}px; top:${S.H / 2 + 120}px; width:140px; height:8px; border-radius:4px; background:var(--hl); transform-origin:50% 50%`);
+  if (d.number) {
+    const sub = h('div', 'a soft', rich(d.number), `left:0; width:${S.W}px; text-align:center; top:${S.H / 2 + 110}px; font-size:40px`);
+    root.appendChild(sub); rise(sub, tEnd + .1, 16);
+  } else { root.appendChild(bar); tw(bar, 'sx', 0, 1, tEnd, .7, 'expo'); tw(bar, 'o', 0, 1, tEnd, .3, 'out2'); }
+};
+TPL.keyword = TPL.title;
+
+// ---- 숫자(원)
+TPL.stat = (root, d, t0, t1, S) => {
+  if (!S.long) return OLD.stat(root, d, t0, t1, S);
+  const p = parseNum(d.number || '');
+  headL(root, d.title || '', t0 + .1, { x: 120, y: 320, w: 900, size: 84 });
+  if ((d.items || []).length) softLine(root, d.items[0], t0 + .9, 124, 560, 860, 36);
+  const r = 300, cx = 1420, cy = 450, C2 = 2 * Math.PI * r;
+  const svg = h('div', 'a', `<svg width="${2 * r + 80}" height="${2 * r + 80}" viewBox="-40 -40 ${2 * r + 80} ${2 * r + 80}">
+      <circle cx="${r}" cy="${r}" r="${r}" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.10)" stroke-width="34"/>
+      <circle class="arc" cx="${r}" cy="${r}" r="${r}" fill="none" stroke="var(--hl)" stroke-width="34" stroke-linecap="round"
+        transform="rotate(-90 ${r} ${r})" stroke-dasharray="${C2}" stroke-dashoffset="${C2}"/></svg>`, `left:${cx - r - 40}px; top:${cy - r - 40}px`);
+  root.appendChild(svg); pop(svg, t0 + .3, .8, .9);
+  const arc = svg.querySelector('.arc');
+  const pct = p.val != null && /%/.test(p.post) ? clamp(p.val / 100) : .999;
+  fn(t0 + .5, 1.3, k => arc.style.strokeDashoffset = C2 * (1 - pct * k), 'out3');
+  const num = h('div', 'a big', '', `left:${cx - 400}px; width:800px; text-align:center; top:${cy - 110}px; font-size:190px`);
+  root.appendChild(num); pop(num, t0 + .45, .7, .9);
+  const show = v => `${esc(p.pre)}${v}<span style="font-size:.4em; margin-left:.06em">${esc(p.post)}</span>`;
+  if (p.val == null) num.innerHTML = `<span class="glow">${esc(p.post)}</span>`;
+  else { num.innerHTML = show(fmtNum(0, p)); fn(t0 + .5, 1.3, k => { num.innerHTML = show(fmtNum(p.val * k, p)); }, 'out3'); }
+};
+TPL.ring = TPL.stat; TPL.counter = TPL.stat;
+
+// ---- 막대(가로 막대)
+TPL.bars = (root, d, t0, t1, S) => {
+  if (!S.long) return OLD.bars(root, d, t0, t1, S);
+  headL(root, d.title || '', t0 + .1, { x: 120, y: 150, size: 84 });
+  const items = (d.items || []).slice(0, 4).map(x => { const [a, b] = String(x).split('|'); const p = parseNum(b || a); return { name: plain(b ? a : a.replace(/[-+]?\d[\d,.]*.*$/, '')).trim() || plain(a), p }; });
+  const vals = items.map(x => x.p.val || 0), mx = Math.max(1e-6, ...vals), n = Math.max(1, items.length);
+  const top = 330, rowH = n <= 2 ? 190 : n === 3 ? 150 : 120, bw = 1060, bx = 520;
+  items.forEach((it, i) => {
+    const y = top + i * rowH;
+    const best = (it.p.val || 0) === mx;
+    const nm = h('div', 'a big', esc(it.name), `left:120px; top:${y + 6}px; width:380px; font-size:${n <= 2 ? 56 : 46}px; color:${best ? '#fff' : 'rgba(255,255,255,.72)'}`);
+    const track = h('div', 'a', null, `left:${bx}px; top:${y}px; width:${bw}px; height:${n <= 2 ? 96 : 78}px; border-radius:20px; background:rgba(255,255,255,.07); border:1.5px solid rgba(255,255,255,.12); overflow:hidden`);
+    const fill = h('div', null, null, `position:absolute; left:0; top:0; bottom:0; width:0; border-radius:20px; background:${best ? 'var(--hl)' : 'linear-gradient(90deg,#55627E,#7B88A6)'}`);
+    track.appendChild(fill);
+    const val = h('div', 'a big', '', `left:${bx + bw + 30}px; top:${y + (n <= 2 ? 6 : 0)}px; font-size:${n <= 2 ? 72 : 60}px; color:${best ? 'var(--hl)' : '#fff'}; white-space:nowrap`);
+    root.append(nm, track, val);
+    const tt = t0 + .5 + i * .4;
+    rise(nm, tt, 16); tw(track, 'o', 0, 1, tt, .3, 'out2'); rise(val, tt + .2, 12);
+    const wv = bw * (it.p.val || 0) / mx;
+    fn(tt, 1.1, k => { fill.style.width = (wv * k) + 'px'; val.innerHTML = it.p.val == null ? '' : `${esc(it.p.pre)}${fmtNum(it.p.val * k, it.p)}<span style="font-size:.5em">${esc(it.p.post)}</span>`; }, 'out3');
+  });
+};
+
+// ---- X·O 비교
+TPL.compare = (root, d, t0, t1, S) => {
+  if (!S.long) return OLD.compare(root, d, t0, t1, S);
+  headL(root, d.title || '', t0 + .1, { x: 120, y: 110, size: 84 });
+  const it = d.items || [];
+  const W = 780, H = 470, ys = 300;
+  [0, 1].forEach(i => {
+    const ok = i === 1, x = i ? 1000 : 140;
+    const c = h('div', 'a glass' + (ok ? ' on' : ''), null, `left:${x}px; top:${ys}px; width:${W}px; height:${H}px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:30px; padding:40px;
+      ${ok ? '' : 'background:linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,.02));'}`);
+    const icon = ok ? `<svg width="130" height="130" viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" fill="var(--hl)"/><path class="mk" d="M34 62 L52 80 L88 42" fill="none" stroke="#111" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="90" stroke-dashoffset="90"/></svg>`
+      : `<svg width="130" height="130" viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" fill="rgba(255,59,48,.16)" stroke="#FF3B30" stroke-width="6"/><path class="mk" d="M40 40 L80 80 M80 40 L40 80" fill="none" stroke="#FF5A50" stroke-width="12" stroke-linecap="round" stroke-dasharray="114" stroke-dashoffset="114"/></svg>`;
+    c.innerHTML = icon + `<div class="big" style="font-size:62px; text-align:center; ${ok ? '' : 'color:rgba(255,255,255,.62); text-decoration:line-through; text-decoration-thickness:4px; text-decoration-color:rgba(255,90,80,.7)'}">${rich(it[i] || '')}</div>`;
+    root.appendChild(c);
+    const tt = t0 + .45 + i * .9;
+    pop(c, tt, .75, .9);
+    const mk = c.querySelector('.mk'), L = ok ? 90 : 114;
+    fn(tt + .3, .55, k => mk.style.strokeDashoffset = L * (1 - k), 'out2');
+  });
+};
+
+// ---- 순서(그림 카드 사다리). 말하는 칸에 노란 테두리
+TPL.flow = (root, d, t0, t1, S) => {
+  if (!S.long) return OLD.flow(root, d, t0, t1, S);
+  headL(root, d.title || '', t0 + .1, { x: 120, y: 150, size: 84 });
+  const items = (d.items || []).slice(0, 5), n = Math.max(1, items.length);
+  const gap = 28, w = Math.min(420, (1680 - (n - 1) * gap) / n), x0 = S.W / 2 - (n * w + (n - 1) * gap) / 2, y = 400, hh = 360;
+  const line = h('div', 'a', null, `left:${x0 + 40}px; top:${y - 44}px; width:${n * w + (n - 1) * gap - 80}px; height:6px; border-radius:3px; background:linear-gradient(90deg, rgba(47,107,255,.25), #2F6BFF); transform-origin:0 50%`);
+  root.appendChild(line); tw(line, 'sx', 0, 1, t0 + .4, 1.2, 'inout3'); tw(line, 'o', 0, 1, t0 + .4, .3, 'out2');
+  const step = Math.min(1.1, Math.max(.6, (t1 - t0 - 1.2) / n));
+  const at = items.map((_, i) => (d.cues && d.cues[i] != null) ? d.cues[i] : t0 + .5 + i * step);
+  const allIcons = items.every(t => iconFor(t));          // 그림은 모든 칸에 맞을 때만(섞이면 숫자로 통일)
+  const cards = items.map((t, i) => {
+    const ic = allIcons ? iconFor(t) : '';
+    const c = h('div', 'a glass', null, `left:${x0 + i * (w + gap)}px; top:${y}px; width:${w}px; height:${hh}px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:22px; padding:24px 18px`);
+    c.innerHTML = (ic ? `<div class="ico" style="width:${Math.min(150, w * .5)}px; height:${Math.min(120, w * .4)}px">${ic}</div>`
+      : `<div class="big" style="width:96px; height:96px; border-radius:28px; background:rgba(47,107,255,.25); border:1.5px solid rgba(120,160,255,.5); display:flex; align-items:center; justify-content:center; font-size:50px; color:#fff">${i + 1}</div>`) +
+      `<div class="big" style="font-size:${n >= 5 ? 44 : 50}px; text-align:center">${rich(t)}</div>` +
+      (ic ? `<div style="font-size:24px; font-weight:700; color:rgba(255,255,255,.55)">${i + 1}단계</div>` : '');
+    root.appendChild(c); pop(c, at[i], .7, .88);
+    return c;
+  });
+  // 지금 말하는 칸만 노란 테두리
+  fn(t0, Math.max(.5, t1 - t0 + 1), k => {
+    const t = t0 + k * Math.max(.5, t1 - t0 + 1);
+    let cur = -1; at.forEach((a, i) => { if (t >= a) cur = i; });
+    cards.forEach((c, i) => c.classList.toggle('on', i === cur));
+  });
+};
+TPL.steps = TPL.flow;
+
+// ---- 체크 목록
+TPL.checklist = (root, d, t0, t1, S) => {
+  if (!S.long) return OLD.checklist(root, d, t0, t1, S);
+  const items = (d.items || []).slice(0, 6), n = Math.max(1, items.length);
+  headL(root, d.title || '', t0 + .1, { x: 120, y: 150, size: 84 });
+  const rh = n <= 3 ? 130 : n === 4 ? 110 : 92, gap = 18, y0 = 300, W = 1500, x = 210;
+  const step = Math.min(1.0, Math.max(.45, (t1 - t0 - 1.4) / n));
+  items.forEach((t, i) => {
+    const r = h('div', 'a glass', null, `left:${x}px; top:${y0 + i * (rh + gap)}px; width:${W}px; height:${rh}px; display:flex; align-items:center; gap:30px; padding:0 40px; border-radius:24px`);
+    r.innerHTML = `<svg width="64" height="64" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29" fill="var(--hl)"/><path class="ck" d="M18 33 L28 43 L47 23" fill="none" stroke="#111" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="46" stroke-dashoffset="46"/></svg>
+      <div class="big" style="font-size:${n <= 3 ? 56 : 48}px">${rich(t)}</div>`;
+    root.appendChild(r);
+    const tt = (d.cues && d.cues[i] != null) ? d.cues[i] : t0 + .7 + i * step;
+    slide(r, tt, -40, .55);
+    const ck = r.querySelector('.ck');
+    fn(tt + .2, .4, k => ck.style.strokeDashoffset = 46 * (1 - k), 'out2');
+  });
+};
+
+// ---- 경고·반전
+TPL.alert = (root, d, t0, t1, S) => {
+  if (!S.long) return OLD.alert(root, d, t0, t1, S);
+  const ic = h('div', 'a', `<svg width="250" height="226" viewBox="0 0 220 200"><path d="M110 12 L210 188 H10 Z" fill="#FF3B30" stroke="#FF3B30" stroke-width="14" stroke-linejoin="round"/>
+     <rect x="100" y="66" width="20" height="70" rx="10" fill="#fff"/><circle cx="110" cy="160" r="13" fill="#fff"/></svg>`, `left:${S.W / 2 - 125}px; top:150px`);
+  root.appendChild(ic); pop(ic, t0 + .1, .8, .6);
+  fn(t0 + .9, Math.max(.1, t1 - t0 - .9), k => { const pul = 1 + .04 * Math.sin(k * (t1 - t0) * 6); ic.style.transform = `scale(${pul})`; });
+  const tt = h('div', 'a big', null, `left:120px; width:${S.W - 240}px; text-align:center; top:430px; font-size:112px; white-space:normal`);
+  root.appendChild(tt);
+  const e2 = words(tt, d.title || '', t0 + .45, .09);
+  if (d.number) { const s = h('div', 'a soft', rich(d.number), `left:0; width:${S.W}px; text-align:center; top:${d.title && plain(d.title).length > 14 ? 720 : 600}px; font-size:42px`); root.appendChild(s); rise(s, e2 + .1, 16); }
+};
+TPL.warning = TPL.alert;
+
+// ---- 마무리(채널 · 문의처)
+TPL.cta = (root, d, t0, t1, S) => {
+  if (!S.long) return OLD.cta(root, d, t0, t1, S);
+  const b = C.brand || {};
+  const name = b.name || '';
+  const lg = b.logo ? `<img src="${b.logo}" style="width:150px; height:150px; border-radius:50%; box-shadow:0 0 0 6px rgba(255,255,255,.12), 0 20px 50px rgba(0,0,0,.5)">`
+    : `<div class="big" style="width:150px; height:150px; border-radius:50%; background:#2F6BFF; display:flex; align-items:center; justify-content:center; font-size:72px">${esc(name.slice(0, 1))}</div>`;
+  const logo = h('div', 'a', lg, `left:${S.W / 2 - 75}px; top:120px`);
+  root.appendChild(logo); pop(logo, t0 + .1, .8, .7);
+  const nm = h('div', 'a big', esc(name), `left:0; width:${S.W}px; text-align:center; top:300px; font-size:120px`);
+  root.appendChild(nm); pop(nm, t0 + .25, .8, .85);
+  const line = h('div', 'a big', rich(d.title || ''), `left:160px; width:${S.W - 320}px; text-align:center; top:460px; font-size:60px; white-space:normal`);
+  root.appendChild(line); rise(line, t0 + .7, 18);
+  if (b.contact) {
+    const ct = h('div', 'a', `<div class="chip" style="font-size:38px; background:#FEE500; color:#191919; padding:18px 34px; border-radius:20px; box-shadow:0 16px 40px rgba(0,0,0,.35)">
+      <svg width="40" height="40" viewBox="0 0 24 24"><path d="M12 3C6.5 3 2 6.6 2 11c0 2.8 1.9 5.3 4.8 6.7L6 21l4-2.5c.6.1 1.3.1 2 .1 5.5 0 10-3.6 10-8S17.5 3 12 3z" fill="#191919"/></svg>
+      ${esc(b.contact_label || '오픈채팅')} <b style="margin-left:6px">${esc(b.contact)}</b></div>`, `left:0; width:${S.W}px; text-align:center; top:${plain(d.title || '').length > 22 ? 690 : 610}px; display:flex; justify-content:center`);
+    root.appendChild(ct); rise(ct, t0 + 1.1, 18);
+    const lk = h('div', 'a soft', '설명란 링크로 바로 물어보세요 · 구독 · 좋아요', `left:0; width:${S.W}px; text-align:center; top:${plain(d.title || '').length > 22 ? 800 : 720}px; font-size:32px`);
+    root.appendChild(lk); rise(lk, t0 + 1.4, 12);
+  } else {
+    const sub = h('div', 'a', `<span class="chip" style="font-size:38px; background:var(--hl); color:#111">구독 · 좋아요</span>`, `left:0; width:${S.W}px; text-align:center; top:620px; display:flex; justify-content:center`);
+    root.appendChild(sub); rise(sub, t0 + 1.1, 18);
+  }
+};
+
+
+// ------------------------------------------------------------------ 시작
+function boot(comp) {
+  C = comp;
+  const S = { W: comp.W, H: comp.H, long: comp.W > comp.H };
+  document.documentElement.style.setProperty('--W', comp.W + 'px');
+  document.documentElement.style.setProperty('--H', comp.H + 'px');
+  document.body.className = S.long ? 'long' : 'short';
+  const th = comp.theme || {};
+  for (const [k, v] of Object.entries(th)) if (typeof v === 'string' && v) document.documentElement.style.setProperty('--' + k.replace(/_/g, '-'), v);
+  background(Object.assign({ bg: '#121319', glow1: '#2E5BB0', glow2: '#4A81C7', edge: '#1E3774', top: '#1A2B4E' }, th), S.long);
+  if (comp.fonts) document.getElementById('fontfaces').textContent = comp.fonts.map(f => `@font-face { font-family: "${f.family}"; src: url("${f.src}"); font-weight: ${f.weight || 400}; }`).join('\n');
+  const layers = document.getElementById('layers');
+  layers.innerHTML = ''; TW.length = 0; SC = []; VIDS.length = 0;
+  comp.scenes.forEach((sc, i) => {
+    const el = h('div', 'scene'), inner = h('div', 'inner');
+    // 그림이 있는 장면에 틀을 얹으면, 그림을 흐리고 어둡게 깔아 바탕으로 쓴다
+    if (sc.data && sc.data.bgimg) el.appendChild(h('div', null, null, `position:absolute; inset:-4%; background:#0b0d12 url('${sc.data.bgimg}') center/cover no-repeat; filter:blur(18px) brightness(.38) saturate(.8)`));
+    el.appendChild(inner); layers.appendChild(el);
+    try { (TPL[sc.tpl] || TPL.title)(inner, sc.data || {}, sc.t0, sc.t1, S); }
+    catch (e) { inner.innerHTML = ''; TPL.title(inner, { title: plain((sc.data || {}).title || '') }, sc.t0, sc.t1, S); }
+    SC.push({ el, inner, t0: sc.t0, t1: sc.t1, tr: sc.tr || 'pan', td: sc.td || .8 });
+  });
+  // 위쪽 표시
+  const br = document.getElementById('brand');
+  br.innerHTML = '';
+  const b = comp.brand || {};
+  br.style.left = (S.long ? 48 : 64) + 'px'; br.style.top = (S.long ? 34 : 96) + 'px'; br.style.fontSize = (S.long ? 30 : 44) + 'px';
+  // 0.6.1: 로고 그림이 없으면 파란 동그라미에 첫 글자
+  const mark = b.logo ? `<img src="${b.logo}" width="${S.long ? 52 : 70}" height="${S.long ? 52 : 70}">`
+    : `<span style="width:${S.long ? 44 : 66}px; height:${S.long ? 44 : 66}px; border-radius:50%; background:#2F6BFF; color:#fff; display:inline-flex; align-items:center; justify-content:center; font-size:${S.long ? 22 : 32}px; font-weight:900">${esc((b.name || '').slice(0, 1))}</span>`;
+  if (b.show_name !== false && b.name) br.innerHTML = mark + `<span>${esc(b.name)}</span>`;
+  if (comp.disclosure) br.innerHTML += `<span id="disc" style="font-size:${S.long ? 22 : 30}px">${esc(comp.disclosure)}</span>`;
+  const am = document.getElementById('aimark');
+  am.textContent = comp.ai_mark || '';
+  am.style.fontSize = (S.long ? 20 : 26) + 'px'; am.style.top = (comp.H - (S.long ? 32 : 70)) + 'px';
+  // 장 카드
+  const ch = document.getElementById('chap');
+  ch.innerHTML = '';
+  const chs = (S.long && comp.chapters) ? comp.chapters : [];
+  ch.style.top = (comp.H - 190) + 'px'; ch.style.height = '72px';
+  chs.forEach((c, i) => { const d = h('div', 'ch', `<i>${i + 1}</i><span>${esc(c.name)}</span>`, ''); d.id = 'ch' + i; ch.appendChild(d); });
+  // 자막 자리(롱폼은 띠가 들어갈 만큼 조금 위로, 글자는 조금 크게)
+  const cap = document.getElementById('cap');
+  cap.style.top = (S.long ? comp.H - 108 : 1420) + 'px';
+  cap.style.fontSize = (S.long ? 44 : 66) + 'px';
+  cap.style.lineHeight = '1.22';
+  window.__ready = true;
+  return { scenes: SC.length, tweens: TW.length };
+}
+
+// ------------------------------------------------------------------ 한 순간 그리기
+const STATE = new Map();
+function seek(t) {
+  STATE.clear();
+  const S = { W: C.W, H: C.H, long: C.W > C.H };
+  const FN = [];
+  for (const w of TW) {
+    if (w.p === 'fn') { if (t >= w.t0) FN.push(w); continue; }
+    let s = STATE.get(w.el);
+    if (!s) { s = { o: 1, x: 0, y: 0, s: 1, sx: 1, blur: 0, ry: 0, rz: 0, seen: {} }; STATE.set(w.el, s); }
+    if (t < w.t0) { if (!s.seen[w.p]) { s[w.p] = w.a; s.seen[w.p] = 1; } continue; }
+    s[w.p] = w.a + (w.b - w.a) * ease(t, w.t0, w.d, w.e); s.seen[w.p] = 1;
+  }
+  for (const [el, s] of STATE) {
+    el.style.opacity = s.o;
+    el.style.transform = `perspective(1600px) translate(${s.x}px, ${s.y}px) scale(${s.s}) scaleX(${s.sx}) rotateY(${s.ry}deg) rotate(${s.rz}deg)`;
+    el.style.filter = s.blur > .05 ? `blur(${s.blur.toFixed(2)}px)` : 'none';
+  }
+  for (const w of FN) w.set(ease(t, w.t0, w.d, w.e));
+  // 장면 전환(카메라가 옆으로 흐름 · 위로 올라감 · 줌 · 흐리게 겹침)
+  SC.forEach((sc, i) => {
+    const nx = SC[i + 1];
+    let vis = t >= sc.t0 - (sc.td || .8) && (!nx || t < nx.t0 + (nx.td || .8));
+    if (i === 0) vis = !nx || t < nx.t0 + (nx.td || .8);
+    sc.el.style.display = vis ? 'block' : 'none';
+    if (!vis) return;
+    let x = 0, y = 0, s = 1, o = 1, b = 0;
+    // 들어오기
+    if (i > 0 && t < sc.t0 + sc.td) {
+      const k = E.inout3(clamp((t - sc.t0) / sc.td));
+      if (sc.tr === 'pan') { x = (1 - k) * S.W; b = Math.sin(Math.PI * k) * 6; }
+      else if (sc.tr === 'rise') { y = (1 - k) * S.H * .7; o = clamp(k * 1.6); b = Math.sin(Math.PI * k) * 6; }
+      else if (sc.tr === 'zoom') { s = .82 + .18 * k; o = k; b = (1 - k) * 10; }
+      else { o = k; b = (1 - k) * 12; }
+      if (t < sc.t0) { sc.el.style.display = 'none'; return; }
+    }
+    // 나가기
+    if (nx && t >= nx.t0) {
+      const k = E.inout3(clamp((t - nx.t0) / nx.td));
+      if (nx.tr === 'pan') { x = -k * S.W; b = Math.sin(Math.PI * k) * 6; }
+      else if (nx.tr === 'rise') { y = -k * S.H * .5; o = 1 - clamp(k * 1.4); b = Math.sin(Math.PI * k) * 6; }
+      else if (nx.tr === 'zoom') { s = 1 + .35 * k; o = 1 - k; b = k * 8; }
+      else { o = 1 - k; b = k * 10; }
+    }
+    // 장면 안에서 아주 천천히 다가간다(멈춘 화면이 없게)
+    const life = clamp((t - sc.t0) / Math.max(.5, (nx ? nx.t0 : C.dur) - sc.t0));
+    const drift = 1 + .025 * life;
+    sc.el.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
+    sc.inner.style.transform = `scale(${drift})`;
+    sc.el.style.opacity = o;
+    sc.el.style.filter = b > .2 ? `blur(${b.toFixed(2)}px)` : 'none';
+  });
+  // 바탕은 숨쉬듯 천천히
+  const bg = document.getElementById('bg');
+  bg.style.transform = `scale(${1 + .03 * Math.sin(t / Math.max(1, C.dur) * Math.PI)}) translateX(${-12 * Math.sin(t / 9)}px)`;
+  // 장 이름: 장이 시작될 때 자막 위에 잠깐(들어오기 .45초 · 머물기 2.6초 · 나가기 .45초).
+  // 영상 첫머리(훅)는 깨끗하게 두려고 0초에 시작하는 첫 장은 띄우지 않는다.
+  const chs = (S.long && C.chapters) ? C.chapters : [];
+  chs.forEach((c, i) => {
+    const el = document.getElementById('ch' + i);
+    if (!el) return;
+    if (c.t0 < 1) { el.style.opacity = '0'; return; }
+    const a = c.t0 + .35, hold = 2.6;
+    const kin = E.out3(clamp((t - a) / .45)), kout = E.inout3(clamp((t - a - .45 - hold) / .45));
+    const k = Math.min(kin, 1 - kout);
+    el.style.opacity = k.toFixed(3);
+    el.style.transform = `translateX(-50%) translateY(${((1 - kin) * 26 + kout * 14).toFixed(1)}px) scale(${(.96 + .04 * kin).toFixed(3)})`;
+  });
+  // 자막: 롱폼은 한 줄이 통째로 뜨고 말한 낱말이 밝아진다, 쇼츠는 말한 낱말이 하나씩 올라온다
+  const cap = document.getElementById('cap');
+  let cur = null;
+  for (const c of C.captions || []) if (t >= c.t0 && t < c.t1) { cur = c; break; }
+  // 0.6.3: 롱폼 자막이 두 줄이면 띠를 한 줄만큼 위로 올리고(아래 끝은 그대로), 장 카드도 그만큼 위로
+  const two = !!(S.long && cur && (cur.lines || []).length > 1);
+  cap.style.top = (S.long ? C.H - 108 - (two ? 54 : 0) : 1420) + 'px';
+  const chEl = document.getElementById('chap');
+  if (chEl && S.long) chEl.style.top = (C.H - 190 - (two ? 54 : 0)) + 'px';
+  if (!cur) { cap.innerHTML = ''; cap.dataset.k = ''; }
+  else {
+    const key = cur.t0 + '|' + cur.text;
+    if (cap.dataset.k !== key) {
+      cap.dataset.k = key;
+      const lines = cur.lines || [cur.words.map(w => w.w).join(' ')];
+      let wi = 0;
+      cap.innerHTML = '<span class="band">' + lines.map(line => '<span class="ln">' + line.split(' ').filter(Boolean).map(() => {
+        const w = cur.words[wi++] || { w: '' }; return `<span class="word${w.hl ? ' hl' : ''}" data-t="${w.t}">${esc(w.w)}</span>`;
+      }).join(' ') + '</span>').join('') + '</span>';
+    }
+    const fade = Math.min(1, (t - cur.t0) / .1, (cur.t1 - t) / .1);
+    cap.style.opacity = clamp(fade);
+    for (const w of cap.querySelectorAll('.word')) {
+      const wt = parseFloat(w.dataset.t);
+      if (S.long) { const k = clamp((t - wt + .05) / .12); w.style.opacity = (.55 + .45 * k).toFixed(3); w.style.transform = 'none'; }
+      else {
+        // 쇼츠: 줄은 통째로 옅게 깔고(한쪽으로 치우친 반쪽 줄이 안 생기게), 말한 낱말이 또렷해지며 살짝 튄다
+        const k = ease(t, wt - .04, .16, 'out3'), pp = ease(t, wt - .04, .32, 'lin');
+        w.style.opacity = (.32 + .68 * k).toFixed(3);
+        w.style.transform = `scale(${(1 + .08 * Math.sin(Math.PI * pp)).toFixed(4)})`;
+      }
+    }
+  }
+  return true;
+}
+window.boot = boot; window.seek = seek;
+</script>
+</body>
+</html>

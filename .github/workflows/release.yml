@@ -1,0 +1,61 @@
+# 채널 스튜디오 배포판 만들기: app/ 폴더(프로그램)를 묶어 윈도우 설치 파일을 만들고, 실제로 깔아서 켜 본 뒤 릴리스에 올린다.
+# 태그(v0.7.0 같은)를 올리면 돈다. 프로그램은 latest.json 을 보고 새 판을 받는다.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"          # 윈도우에서 한글(바뀐 것·파일 이름)을 UTF-8 로
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 판 번호 읽기
+        id: v
+        shell: pwsh
+        run: |
+          $info = Get-Content app/release.json -Raw -Encoding utf8 | ConvertFrom-Json
+          if ("v$($info.version)" -ne "${{ github.ref_name }}" -and "${{ github.event_name }}" -eq "push") { throw "태그와 app/release.json 판 번호가 달라요" }
+          "version=$($info.version)" >> $env:GITHUB_OUTPUT
+
+      - name: zip 과 latest.json 만들기
+        shell: pwsh
+        run: python tools/build_release.py pack --app app --repo "${{ github.repository }}" --out dist --notes-file NOTES.txt
+
+      - name: Inno Setup 준비
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup 을 찾지 못했어요" }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: 설치 파일 만들기
+        shell: pwsh
+        run: '& $env:ISCC "/DAppVer=${{ steps.v.outputs.version }}" installer/ChannelStudio.iss'
+
+      - name: 실제로 깔아서 켜 보기(처음 설정 화면이 뜨는지)
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/smoke.ps1 -Setup "dist/ChannelStudio-Setup-${{ steps.v.outputs.version }}.exe" -Version "${{ steps.v.outputs.version }}"
+
+      - name: 릴리스에 올리기
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 채널 스튜디오 ${{ steps.v.outputs.version }}
+          body_path: NOTES.txt
+          files: |
+            dist/ChannelStudio-Setup-${{ steps.v.outputs.version }}.exe
+            dist/ChannelStudio-${{ steps.v.outputs.version }}.zip
+            dist/latest.json

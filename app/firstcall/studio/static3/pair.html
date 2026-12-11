@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0B0D">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/s3/icon-192.png">
+<title>채널 스튜디오 · 이 기기 등록</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0B0B0D; color: #F3F3F4;
+         font-family: 'Pretendard', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; word-break: keep-all; padding: 24px; }
+  main { width: min(420px, 100%); display: flex; flex-direction: column; gap: 16px; }
+  h1 { margin: 0; font-size: 22px; }
+  p { margin: 0; color: #A9A9B1; line-height: 1.6; font-size: 15px; }
+  .code { display: flex; gap: 8px; }
+  input { font: inherit; }
+  #code { width: 100%; height: 64px; border-radius: 12px; border: 1px solid #303037; background: #131316; color: #fff;
+          font-size: 32px; letter-spacing: 12px; text-align: center; font-family: 'JetBrains Mono', ui-monospace, monospace; }
+  #name { width: 100%; height: 48px; border-radius: 10px; border: 1px solid #303037; background: #131316; color: #fff;
+          padding: 0 14px; font-size: 16px; }
+  button { height: 54px; border: 0; border-radius: 12px; background: #F5B700; color: #141006; font-size: 17px; font-weight: 700; }
+  button:disabled { opacity: .5; }
+  .msg { min-height: 22px; font-size: 14px; color: #FF8C7A; }
+  .ok { color: #8FE0B0; }
+  small { color: #72727C; line-height: 1.6; }
+</style>
+</head>
+<body>
+<main>
+  <h1>이 휴대폰을 스튜디오에 등록할게요</h1>
+  <p>대표님께 받은 <b>초대 숫자 6자리</b>(또는 PC 스튜디오 <b>알림 → 휴대폰 등록</b>에 뜬 숫자)를 넣어 주세요. 한 번만 하면 1년 동안 그대로예요. 초대받은 분은 정해 준 채널만 보여요.</p>
+  <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="······" aria-label="6자리 숫자">
+  <input id="name" maxlength="30" placeholder="기기 이름(예: 대표님 휴대폰)" aria-label="기기 이름">
+  <button id="go" type="button">등록하기</button>
+  <div id="msg" class="msg" role="status" aria-live="polite"></div>
+  <small>등록한 뒤 휴대폰 브라우저 메뉴에서 <b>홈 화면에 추가</b>를 누르면 앱처럼 쓸 수 있어요.</small>
+</main>
+<script>
+const code = document.getElementById('code'), name = document.getElementById('name');
+const go = document.getElementById('go'), msg = document.getElementById('msg');
+code.addEventListener('input', () => { code.value = code.value.replace(/\D/g, '').slice(0, 6); });
+go.addEventListener('click', async () => {
+  if (code.value.length !== 6) { msg.textContent = '숫자 6자리를 넣어 주세요.'; return; }
+  go.disabled = true; msg.className = 'msg'; msg.textContent = '확인하는 중이에요…';
+  try {
+    const r = await fetch('/api/pair/finish', {method: 'POST', credentials: 'same-origin',
+      headers: {'Content-Type': 'application/json', 'X-Studio': '1'},
+      body: JSON.stringify({code: code.value, name: name.value})});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || '등록하지 못했어요.');
+    msg.className = 'msg ok'; msg.textContent = '등록됐어요! 스튜디오를 열게요.';
+    setTimeout(() => location.replace('/'), 600);
+  } catch (e) { msg.textContent = e.message; go.disabled = false; }
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+</script>
+</body>
+</html>
