@@ -433,8 +433,11 @@ class FootageMixin:
             run([media.ffmpeg_exe(), "-hide_banner", "-y", "-ss", f"{res['seconds'] * frac:.2f}", "-i", str(out),
                  "-frames:v", "1", str(fr)])
             name = f"thumbs/t{k}_f.jpg"
-            T.save(T.compose(Image.open(fr), hook, "top" if k == 0 else "bottom", r.look, shape), work / name)
-            items.append({"file": name, "text": hook, "layout": "top", "why": "영상 장면", "src": "영상 장면"})
+            design = V.thumb_design(app.cfg)          # 0.7.1: 이 채널 썸네일 디자인으로
+            T.save(T.compose(Image.open(fr), hook, "top" if k == 0 else "bottom", r.look, shape, design=design),
+                   work / name)
+            items.append({"file": name, "text": hook, "layout": "top", "why": "영상 장면", "src": "영상 장면",
+                          "design": design})
         sheet(out, res["seconds"], work / f"{pid}_장면.png", shape)
         chapters = []
         for c in plan.get("chapters") or []:

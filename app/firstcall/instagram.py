@@ -126,8 +126,11 @@ class Client:
         return page
 
     def publish_page_video(self, page: dict[str, str], video: Path, text: str, *,
-                           step: Callable[[float, str], None] | None = None) -> dict[str, Any]:
-        """페이스북 페이지에 영상을 올리고 {"id", "url"} 를 돌려준다(페이지 열쇠로)."""
+                           step: Callable[[float, str], None] | None = None,
+                           thumb: Path | None = None) -> dict[str, Any]:
+        """페이스북 페이지에 영상을 올리고 {"id", "url"} 를 돌려준다(페이지 열쇠로).
+
+        thumb: 영상 썸네일 사진(0.7.1). 페이지 영상 올리기의 thumb 칸으로 같이 보낸다."""
         say = step or (lambda p, t: None)
         video = Path(video)
         size = video.stat().st_size
@@ -136,10 +139,21 @@ class Client:
         say(0.15, f"페이스북 페이지에 영상을 보내는 중이에요({size / 1_000_000:.1f}MB)")
         pc = Client(page["token"], http=self._http, sleep=self._sleep, label="페이스북")
         base = self._base.replace(GRAPH, GRAPH_VIDEO, 1)
+        thumb = Path(thumb) if thumb else None
+        if thumb is not None and (not thumb.is_file() or thumb.stat().st_size > 10_000_000):
+            thumb = None                       # 페이스북 썸네일은 10MB까지
         try:
             with open(video, "rb") as f:
-                res = pc._call("POST", f"{base}/{page['id']}/videos", data={"description": text},
-                               files={"source": (video.name, f, "video/mp4")}, timeout=UPLOAD_TIMEOUT)
+                files: dict[str, Any] = {"source": (video.name, f, "video/mp4")}
+                if thumb is None:
+                    res = pc._call("POST", f"{base}/{page['id']}/videos", data={"description": text},
+                                   files=files, timeout=UPLOAD_TIMEOUT)
+                else:
+                    with open(thumb, "rb") as ft:
+                        mime = "image/png" if thumb.suffix.lower() == ".png" else "image/jpeg"
+                        files["thumb"] = (thumb.name, ft, mime)
+                        res = pc._call("POST", f"{base}/{page['id']}/videos", data={"description": text},
+                                       files=files, timeout=UPLOAD_TIMEOUT)
         except InstagramError as e:
             if getattr(e, "code", None) in (3, 10, 100, 200, 210, 230):
                 raise InstagramError(str(e) + " " + FB_NEED) from None

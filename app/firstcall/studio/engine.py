@@ -33,6 +33,7 @@ from .editroom import EditRoomMixin
 from .footage import FootageMixin
 from .jarvis import EFFORTS, JarvisMixin, effort_of, looked_line
 from .plus import PlusMixin
+from . import thumbstyle as TS
 from . import viral as VR
 from . import visual as VIS
 from .state import (APPROVED, FAILED, FORMAT_KO, IDLE, PLATFORM_KO, PLATFORMS, POST_DRAFT, POST_FAILED, POST_POSTED, READY, RUNNING,
@@ -222,6 +223,7 @@ class Studio(JarvisMixin, PlusMixin, EditRoomMixin, FootageMixin):
         if brand.get("colors"):
             vcfg["theme"] = {**(vcfg.get("theme") or {}), **brand["colors"]}
         app.cfg["viral_notes"] = VR.notes_text(self.state.viral())
+        app.cfg["thumb"] = TS.spec(TS.load(self.paths.data))        # 0.7.1: 이 채널 썸네일 디자인·규칙
         if job is not None:
             self._meter(app, job)
         return app
@@ -392,6 +394,7 @@ class Studio(JarvisMixin, PlusMixin, EditRoomMixin, FootageMixin):
             "think_models": [{"id": k, "name": v} for k, v in THINK_MODELS.items()],
             # 0.6.4: 회의방 생각 깊이(고른 값이 없으면 '깊게')
             "meeting_effort": effort_of(settings), "meeting_efforts": [{"id": k, "name": v} for k, v in EFFORTS.items()],
+            "thumb": self._thumb_brief(),        # 0.7.1: 이 채널 썸네일 디자인(새 채널 차례에서 다 했는지 보려고)
             **lists,
             "jobs": self.jobs.public(float(settings.get("usd_krw", 1350))),
             "events": self.events.since(since), "last_event": self.events.last,
@@ -2121,6 +2124,199 @@ class Studio(JarvisMixin, PlusMixin, EditRoomMixin, FootageMixin):
         self.events.add(f"채널 틀을 바꿨어요: {old['label']} → {self.profile['label']}", "ok")
         return self.bundle_info()
 
+    # ------------------------------------------------------------------ 0.7.1 채널 썸네일 디자인·학습
+    def _thumb_brief(self) -> dict[str, Any]:
+        f = TS.path(self.paths.data)
+        try:
+            st = f.stat()
+            stamp: Any = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        d = self._cached("thumb", stamp, lambda: TS.load(self.paths.data))
+        return {"design": TS.design_of(d), "chosen": bool(d.get("design")), "suggest": bool(d.get("suggest"))}
+
+    def _thumb_shape(self) -> str:
+        return "long" if self.state.settings().get("main_shape") in ("long", "both") else "short"
+
+    def _thumb_look(self, shape: str) -> Any:
+        """이 채널 글꼴·색으로 썸네일을 그릴 모양(디자인 그림·견본에 쓴다)."""
+        from .. import motion
+        from .. import thumbs as T
+
+        brand = self.state.settings().get("brand") or {}
+        W, H = T.SIZES[shape]
+        try:
+            theme = dict(((load_config(self.paths).get("video") or {}).get("theme")) or {})
+        except Exception:
+            theme = {}
+        theme.update(brand.get("colors") or {})
+        return motion.Look(W, H, motion.FontSet.find(self.paths.fonts, str(brand.get("font") or "")), theme=theme)
+
+    def _thumb_demos(self, shape: str) -> dict[str, str]:
+        """키 없이 보여 줄 디자인 그림 6장(이 채널 글꼴·색). 처음 한 번만 그리고 output/_thumb/ 에 둔다."""
+        import hashlib
+
+        from .. import thumbs as T
+
+        brand = self.state.settings().get("brand") or {}
+        sig = hashlib.sha1(json.dumps([brand.get("font"), brand.get("colors"), __version__], ensure_ascii=False,
+                                      sort_keys=True).encode()).hexdigest()[:8]
+        folder = TS.folder(self.paths.output)
+        out: dict[str, str] = {}
+        look = None
+        for k in T.DESIGNS:
+            name = f"demo_{k}_{shape}_{sig}.jpg"
+            if not (folder / name).is_file():
+                look = look or self._thumb_look(shape)
+                for old in folder.glob(f"demo_{k}_{shape}_*.jpg"):
+                    old.unlink(missing_ok=True)
+                T.save(T.demo(k, look, shape), folder / name)
+            out[k] = f"{TS.FOLDER}/{name}"
+        return out
+
+    def thumbstyle(self) -> dict[str, Any]:
+        shape = self._thumb_shape()
+        v = TS.view(TS.load(self.paths.data), bool(VIS.gemini_key()))
+        v["shape"] = shape
+        try:
+            v["demos"] = self._thumb_demos(shape)
+        except Exception as e:                   # 글꼴이 없거나 그리기가 실패해도 설정은 보이게
+            v["demos"] = {}
+            v["demo_error"] = f"{type(e).__name__}: {str(e)[:120]}"
+        v["sampling"] = bool(self.jobs.pending(kind="thumbstyle"))
+        return v
+
+    def thumbstyle_save(self, body: dict[str, Any]) -> dict[str, Any]:
+        if "design" in body:
+            TS.set_design(self.paths.data, str(body.get("design") or ""))
+            self.events.add(f"이 채널 썸네일 디자인을 '{self._thumb_name(body.get('design'))}'으로 정했어요. 다음 영상부터 그렇게 만들어요.", "ok")
+        if "rules" in body:
+            TS.set_rules(self.paths.data, body.get("rules"))
+        return self.thumbstyle()
+
+    @staticmethod
+    def _thumb_name(design: Any) -> str:
+        from .. import thumbs as T
+        return T.name_of(str(design or ""))
+
+    def thumbstyle_suggest(self, accept: bool) -> dict[str, Any]:
+        sug = (TS.load(self.paths.data).get("suggest") or {}).get("design")
+        TS.answer_suggest(self.paths.data, bool(accept))
+        if accept and sug:
+            self.events.add(f"이 채널 썸네일 디자인을 '{self._thumb_name(sug)}'으로 바꿨어요. 다음 영상부터 그렇게 만들어요.", "ok")
+        return self.thumbstyle()
+
+    SAMPLE_SCHEMA: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "description": "견본 썸네일 글자 두 줄(줄바꿈 \\n, 강조는 *말*, 한 줄 9자 안팎)"},
+            "tag": {"type": "string", "description": "꼬리표 8자 안팎(누구·무엇 이야기인지)"},
+            "big": {"type": "string", "description": "크게 쓸 숫자 하나(예: 1.5배, 3만 원)"},
+            "labels": {"type": "array", "items": {"type": "string"}, "description": "비교형 [왼쪽, 오른쪽] 이름표(각 8자 안팎)"},
+            "person_prompt": {"type": "string", "description": "영어 그림 설명: 이 채널 주제에 맞는 실제 같은 한국 사람(유명인 아님), 감정이 보이게"},
+            "scene_prompt": {"type": "string", "description": "영어 그림 설명: 이 채널 주제에 맞는 장면·물건(사람 없이)"},
+        },
+        "required": ["text", "tag", "big", "labels", "person_prompt", "scene_prompt"],
+        "additionalProperties": False,
+    }
+
+    def thumbstyle_samples(self) -> Job:
+        """이 채널 주제로 디자인 견본 6장을 그린다(제미니 그림 2장 + 디자인 6가지)."""
+        from .. import thumbs as T
+
+        key = VIS.gemini_key()
+        if not key:
+            raise StudioError("제미니 키가 없어서 이 채널 주제로 견본을 그릴 수 없어요. 아래 디자인 그림을 보고 골라 주세요.")
+        if not self.connections()["claude"]:
+            raise StudioError("Claude 키가 없어요. 연결 센터에서 확인해 주세요.")
+        if self.jobs.pending(kind="thumbstyle"):
+            raise StudioError("견본을 그리는 중이에요. 끝나면 보여 드릴게요.")
+        shape = self._thumb_shape()
+
+        def run(job: Job) -> None:
+            import io as _io
+
+            from PIL import Image
+
+            from .. import director as D
+
+            app = self.app(job)
+            job.step(0.1, "이 채널 주제로 견본 글과 그림 설명을 정하는 중이에요")
+            c = app.brain.ask_json(
+                "너는 유튜브 썸네일 디자이너다. 아래 채널에 어울리는 견본 썸네일 하나의 재료를 만든다. "
+                "글자는 극단적이고 궁금하게(그러나 지어낸 사실·숫자를 단정하지 않는 견본 문구로).\n" + app.brain.channel_brief(),
+                f"영상 형태: {'가로 롱폼(16:9)' if shape == 'long' else '세로 쇼츠(9:16)'}", self.SAMPLE_SCHEMA, effort="low")
+            st = VIS.settings(app.cfg)
+            pics: dict[str, Image.Image] = {}
+            for i, (k, design) in enumerate((("person", "card"), ("scene", "center"))):
+                job.step(0.25 + 0.3 * i, f"견본 그림 {i + 1}/2를 그리는 중이에요")
+                prompt = str(c.get(f"{k}_prompt") or "")
+                data = VIS.draw_one(key, D.image_prompt(prompt, st["style"], shape, thumb=True, design=design), shape,
+                                    st["thumb_model"])
+                im = Image.open(_io.BytesIO(data))
+                im.load()
+                pics[k] = im.convert("RGB")
+            job.step(0.85, "디자인 6가지로 견본을 만드는 중이에요")
+            r = VIS.renderer(app, shape)
+            folder = TS.folder(self.paths.output)
+            for old in folder.glob(f"sample_*_{shape}*.jpg"):
+                old.unlink(missing_ok=True)
+            stamp = datetime.now().strftime("%m%d%H%M%S")
+            items: dict[str, str] = {}
+            use = {"card": "person", "center": "scene", "versus": "scene", "number": "person", "news": "scene",
+                   "mood": "scene"}
+            for k in T.DESIGNS:
+                img = T.compose(pics[use[k]], str(c.get("text") or ""), "center", r.look, shape, design=k,
+                                tag=str(c.get("tag") or ""), big=str(c.get("big") or ""),
+                                card=pics["scene"] if k == "card" else (pics["person"] if k == "versus" else None),
+                                labels=list(c.get("labels") or []))
+                name = f"sample_{k}_{shape}_{stamp}.jpg"
+                T.save(img, folder / name)
+                items[k] = f"{TS.FOLDER}/{name}"
+            TS.update(self.paths.data, lambda d: d.update(samples={"at": now_iso(), "shape": shape, "items": items}))
+            self.events.add("이 채널 주제로 썸네일 디자인 견본 6장을 그렸어요. 영상 설정 · 브랜드 키트에서 골라 주세요.", "ok")
+            job.step(1.0, "견본 6장을 그렸어요")
+
+        return self.jobs.submit("thumbstyle", "썸네일 디자인 견본 그리기", run, lane="chat")
+
+    def thumbstyle_ref_target(self, name: str) -> Path:
+        if len(TS.load(self.paths.data)["refs"]) >= TS.MAX_REFS:
+            raise StudioError(f"참고 썸네일은 {TS.MAX_REFS}장까지 올릴 수 있어요. 안 쓰는 것을 지운 뒤 올려 주세요.")
+        return TS.ref_target(self.paths.output, name)
+
+    def thumbstyle_ref_received(self, target: Path) -> dict[str, Any]:
+        from PIL import Image
+
+        try:
+            with Image.open(target) as im:
+                im.verify()
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise StudioError("사진을 읽지 못했어요. jpg·png 사진으로 올려 주세요.") from None
+        TS.add_ref(self.paths.data, target)
+        return self.thumbstyle()
+
+    def thumbstyle_ref_delete(self, name: str) -> dict[str, Any]:
+        TS.remove_ref(self.paths.data, self.paths.output, name)
+        return self.thumbstyle()
+
+    def thumbstyle_analyze(self) -> Job:
+        if not TS.load(self.paths.data)["refs"]:
+            raise StudioError("참고 썸네일을 먼저 올려 주세요.")
+        if not self.connections()["claude"]:
+            raise StudioError("Claude 키가 없어요. 연결 센터에서 확인해 주세요.")
+
+        def run(job: Job) -> None:
+            app = self.app(job)
+            job.step(0.2, "참고 썸네일을 보고 디자인을 뽑는 중이에요")
+            d = TS.analyze_refs(app.brain, self.paths.data, self.paths.output)
+            sug = (d.get("suggest") or {}).get("design")
+            self.events.add("참고 썸네일을 보고 이 채널 썸네일 규칙을 정리했어요"
+                            + (f". 가장 가까운 디자인은 '{self._thumb_name(sug)}'이에요(바꿀지 브랜드 키트에서 골라 주세요)" if sug else "")
+                            + ".", "ok")
+
+        return self.jobs.submit("thumbstyle", "참고 썸네일 보기", run, lane="chat")
+
     def save_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         before = self.state.settings()
         after = self.state.update_settings(patch)
@@ -2581,6 +2777,7 @@ class Studio(JarvisMixin, PlusMixin, EditRoomMixin, FootageMixin):
 
         def run(job: Job) -> None:
             client = self.ig_client(token)
+            self._ensure_thumb(pid, job)          # 0.7.1: 썸네일 없이 올리지 않는다
             try:
                 if platform == "instagram":
                     ai = bool(d.get("on") and d.get("ai_on"))
@@ -2598,7 +2795,7 @@ class Studio(JarvisMixin, PlusMixin, EditRoomMixin, FootageMixin):
                         # 12/9: 인스타는 전체 범위 색(yuvj420p) 영상을 받지 않아서, 보통 범위(tv)로 맞춘 판으로 보낸다
                         reel = self._ig_tv_copy(video)
                     offset = None
-                    cover = self._ig_cover_image(p)
+                    cover = self._ig_cover_image(self.state.project(pid) or p)     # 0.7.1: 방금 만든 썸네일도
                     if cover is not None:
                         # 2026-12-09: 인스타 커버가 첫 화면(흐린 배경)으로만 나와서, 고른 썸네일을 끝에 0.8초 붙이고 그 화면을 커버로
                         job.step(note="썸네일을 인스타 커버로 넣는 중이에요")
@@ -2618,7 +2815,11 @@ class Studio(JarvisMixin, PlusMixin, EditRoomMixin, FootageMixin):
                     account = "@" + link.get("username", "")
                 else:
                     page = client.page_for(link["ig_id"])
-                    res = client.publish_page_video(page, video, caption, step=job.step)
+                    # 0.7.1: 페이스북에도 고른 썸네일을 넣는다(예전에는 페이스북이 아무 장면이나 골랐다)
+                    cover = self._ig_cover_image(self.state.project(pid) or p)
+                    if cover is not None:
+                        job.step(note="고른 썸네일을 페이스북 영상 썸네일로 넣어요")
+                    res = client.publish_page_video(page, video, caption, step=job.step, thumb=cover)
                     account = page.get("name", "")
             except Exception as e:
                 msg = str(e) or type(e).__name__
@@ -2777,6 +2978,23 @@ class Studio(JarvisMixin, PlusMixin, EditRoomMixin, FootageMixin):
                           "-movflags", "+faststart", "-use_editlist", "0", str(tmp)])
         tmp.replace(dst)
         return dst
+
+    def _ensure_thumb(self, pid: str, job: Job | None = None) -> None:
+        """0.7.1: 올리기 전에 썸네일이 꼭 있게(없으면 영상 장면으로 만든다)."""
+        p = self.state.project(pid) or {}
+        work = self.paths.output / pid
+        if VIS.chosen_thumb(p, work) is not None:
+            return
+        try:
+            made = VIS.ensure_thumbs(self.app(job), p, work)
+        except Exception as e:
+            if job is not None:
+                job.step(note=f"썸네일을 만들지 못했어요({type(e).__name__}). 썸네일 없이 올려요")
+            return
+        if made:
+            self.state.update_project(pid, lambda q: q.update(thumbs=made))
+            if job is not None:
+                job.step(note="썸네일이 없어서 영상 장면으로 썸네일을 만들었어요")
 
     def _ig_cover_image(self, p: dict[str, Any]) -> Path | None:
         """인스타 커버로 쓸 썸네일: 고른 것(없으면 추천) 파일. 없으면 None."""
@@ -3312,9 +3530,15 @@ class Studio(JarvisMixin, PlusMixin, EditRoomMixin, FootageMixin):
             cells["tiktok"]["risky"] = bool(SH.tiktok_risky(p))
             work = self.paths.output / p["id"]
             th = VIS.chosen_thumb(p, work)
+            tt = ""
+            if th is not None and "tiktok" in platforms and not posts.get("tiktok"):
+                try:                     # 0.7.1: 틱톡 '커버 업로드'에 넣을 3:4 커버(처음 한 번만 만든다)
+                    tt = VIS.tiktok_cover(work, th)
+                except Exception:
+                    tt = ""
             rows.append({"id": p["id"], "title": (p.get("script") or {}).get("title") or p["title"],
                          "checked_at": p["stages"]["check"].get("at", ""),
-                         "thumb": th.relative_to(work).as_posix() if th else "",
+                         "thumb": th.relative_to(work).as_posix() if th else "", "tt_cover": tt,
                          "video": str((p.get("video") or {}).get("file") or ""), "live": self._live(p),
                          "youtube": {"state": "done" if up.get("youtube_id") else ("skipped" if up.get("skipped") else "wait"),
                                      "publish_at": up.get("publish_at", ""), "url": up.get("url", ""),

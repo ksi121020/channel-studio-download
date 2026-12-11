@@ -220,6 +220,40 @@ def existing(service: Any, ids: list[str]) -> set[str]:
     return found
 
 
+PROCESS_WAIT = 180          # 초: 쇼츠 썸네일을 달기 전에 유튜브 처리가 끝나기를 기다리는 최대 시간
+
+
+def wait_processed(service: Any, video_id: str, timeout: float | None = None, sleep: Any = None,
+                   every: float = 10.0) -> bool:
+    """올린 영상의 유튜브 처리가 끝날 때까지 기다린다. 끝났으면 True.
+
+    2026-12-11: 유튜브 안내에 따르면 쇼츠 썸네일은 처리가 끝난(processingStatus=succeeded) 뒤에 달아야 붙는다.
+    처리 정보를 주지 않거나 물어볼 수 없으면 기다리지 않고 False/True 로 바로 돌려준다."""
+    import time as _time
+
+    sleep = sleep or _time.sleep
+    end = _time.monotonic() + (PROCESS_WAIT if timeout is None else timeout)
+    while True:
+        try:
+            res = service.videos().list(part="processingDetails,status", id=video_id).execute()
+        except Exception:
+            return False
+        items = res.get("items") or []
+        if not items:
+            return False
+        pd, st = items[0].get("processingDetails"), items[0].get("status") or {}
+        if not isinstance(pd, dict):
+            return True
+        state = pd.get("processingStatus")
+        if state == "succeeded" or st.get("uploadStatus") == "processed":
+            return True
+        if state in ("failed", "terminated") or st.get("uploadStatus") in ("failed", "rejected", "deleted"):
+            return False
+        if _time.monotonic() >= end:
+            return False
+        sleep(every)
+
+
 def set_thumbnail(service: Any, video_id: str, path: Path) -> None:
     """올린 영상에 썸네일을 단다(채널이 전화 인증을 마쳐야 된다)."""
     from googleapiclient.http import MediaFileUpload

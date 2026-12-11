@@ -64,6 +64,16 @@ def renderer(app: Any, shape: str, scale: float = 1.0) -> render2.Renderer2:
                              logo=logo_file(app))
 
 
+def thumb_conf(cfg: dict[str, Any]) -> dict[str, Any]:
+    """0.7.1: 이 채널 썸네일 설정(디자인·규칙·참고 분석). 작업실이 thumb.json 에서 읽어 cfg['thumb'] 에 넣는다."""
+    t = cfg.get("thumb")
+    return t if isinstance(t, dict) else {}
+
+
+def thumb_design(cfg: dict[str, Any]) -> str:
+    return thumbs.clean_design(thumb_conf(cfg).get("design"))
+
+
 def gemini_key() -> str:
     for env in G.ENVS:
         v = secret(env)
@@ -108,7 +118,8 @@ def plan_direction(app: Any, script: dict[str, Any], shape: str, feedback: str =
     except Exception as e:                      # Claude 가 안 되면 규칙으로(영상은 만들 수 있게)
         why = f"연출 감독에게 답을 받지 못해서 기본 연출로 짰어요({type(e).__name__}: {str(e)[:120]})"
         raw = D.local(script, shape)
-    d = D.normalize(raw, script, shape, st["max_images"], has_images, web=web_engine(app.cfg))
+    d = D.normalize(raw, script, shape, st["max_images"], has_images, web=web_engine(app.cfg),
+                    thumb_design=thumb_design(app.cfg))
     d["sig"] = script_sig(script)
     d["said"] = [_said(s.get("say", "")) for s in script.get("scenes") or []]   # 장면마다 짤 때의 말(넣은 그림 지키기)
     d["shape"] = shape
@@ -344,12 +355,30 @@ def draw_images(app: Any, work: Path, d: dict[str, Any], shape: str, step: Any =
 
 
 # ---------------------------------------------------------------------- 썸네일
+def _scene_picture(r: Any, script: dict[str, Any], plans: list[dict[str, Any]], i: int, work: Path,
+                   spans: list[tuple[float, float]], total: float) -> tuple[Image.Image | None, str]:
+    """장면 i 의 그림(넣은 사진·그린 그림이 있으면 그것, 없으면 장면이 자리 잡은 모습)."""
+    if not 0 <= i < len(plans):
+        return None, ""
+    pl = plans[i]
+    if pl.get("image") and (work / pl["image"]).exists():
+        im = Image.open(work / pl["image"])
+        im.load()
+        return im, f"{i + 1}번 장면 그림"
+    try:
+        return r.still(script, pl, i, work, spans, total, captions=False), f"{i + 1}번 장면"
+    except Exception:
+        return None, ""
+
+
 def make_thumbs(app: Any, p: dict[str, Any], work: Path, d: dict[str, Any], spans: list[tuple[float, float]],
                 total: float, step: Any = None, only: list[int] | None = None) -> dict[str, Any]:
+    """썸네일 후보(보통 3장). 0.7.1: 후보마다 디자인(채널 디자인 2장 + 다른 디자인 1장)대로 그린다."""
     shape = shape_of(p)
     r = renderer(app, shape)
     key = gemini_key()
     st = settings(app.cfg)
+    mine = thumb_design(app.cfg)
     old = (p.get("thumbs") or {}).get("items") or []
     items: list[dict[str, Any]] = []
     errors: list[str] = []
@@ -360,19 +389,21 @@ def make_thumbs(app: Any, p: dict[str, Any], work: Path, d: dict[str, Any], span
             continue
         if step:
             step(f"썸네일 {i + 1}번을 만드는 중이에요")
+        design = thumbs.clean_design(t.get("design"), mine)
         bg: Image.Image | None = None
         src = ""
         if key and t.get("prompt") and t.get("scene", -1) < 0:
             # 0.6.3 보완(2026-12-08): 같은 설명으로 그린 썸네일 그림은 다시 그리지 않는다. 자막 한 줄만 고쳐도 영상을 다시
-            # 만들 때마다 썸네일 그림 세 장을 새로 그려서 제미니 사용량을 날렸다
-            kept = work / "thumbs" / f"bg_{hashlib.sha1(str(t['prompt']).encode()).hexdigest()[:12]}.jpg"
+            # 만들 때마다 썸네일 그림 세 장을 새로 그려서 제미니 사용량을 날렸다. 0.7.1: 디자인마다 구도가 달라서 디자인도 넣는다
+            sig = str(t["prompt"]) + ("" if design == thumbs.DEFAULT_DESIGN else "|" + design)
+            kept = work / "thumbs" / f"bg_{hashlib.sha1(sig.encode()).hexdigest()[:12]}.jpg"
             try:
                 if kept.is_file():
                     bg = Image.open(kept)
                     bg.load()
                 else:
-                    data = draw_one(key, D.image_prompt(t["prompt"], st["style"], shape, thumb=True), shape,
-                                    st["thumb_model"])
+                    data = draw_one(key, D.image_prompt(t["prompt"], st["style"], shape, thumb=True, design=design),
+                                    shape, st["thumb_model"])
                     bg = Image.open(io.BytesIO(data))
                     bg.load()
                     try:
@@ -385,21 +416,113 @@ def make_thumbs(app: Any, p: dict[str, Any], work: Path, d: dict[str, Any], span
                 errors.append(f"썸네일 {i + 1}번 그림: {str(e)[:120]}")
         if bg is None:
             si = t["scene"] if t.get("scene", -1) >= 0 else 0
-            pl = plans[si]
-            if pl.get("image") and (work / pl["image"]).exists():
-                bg = Image.open(work / pl["image"])
-                src = f"{si + 1}번 장면 그림"
-            else:
-                bg = r.still(p["script"], pl, si, work, spans, total, captions=False)
-                src = f"{si + 1}번 장면"
-        img = thumbs.compose(bg, t.get("text", ""), t.get("layout", "center"), r.look, shape)
-        name = f"thumbs/t{i}_{hashlib.sha1((t.get('text', '') + src + t.get('prompt', '')).encode()).hexdigest()[:8]}.jpg"
+            bg, src = _scene_picture(r, p["script"], plans, si, work, spans, total)
+            if bg is None:
+                errors.append(f"썸네일 {i + 1}번: 바탕으로 쓸 장면을 만들지 못했어요")
+                continue
+        card = None
+        if design in ("card", "versus") and t.get("card_scene", -1) >= 0:
+            card, _ = _scene_picture(r, p["script"], plans, int(t["card_scene"]), work, spans, total)
+        img = thumbs.compose(bg, t.get("text", ""), t.get("layout", "center"), r.look, shape, design=design,
+                             tag=t.get("tag", ""), big=t.get("big", ""), card=card, labels=t.get("labels") or [])
+        sig = "|".join([t.get("text", ""), src, t.get("prompt", ""), design, t.get("tag", ""), t.get("big", ""),
+                        ",".join(t.get("labels") or []), str(t.get("card_scene", -1))])
+        name = f"thumbs/t{i}_{hashlib.sha1(sig.encode()).hexdigest()[:8]}.jpg"
         thumbs.save(img, work / name)
         items.append({"file": name, "text": t.get("text", ""), "layout": t.get("layout", "center"),
-                      "why": t.get("why", ""), "src": src})
+                      "why": t.get("why", ""), "src": src, "design": design, "tag": t.get("tag", "")})
     pick = d.get("pick", 0) if 0 <= int(d.get("pick", 0)) < len(items) else 0
+    if not items:
+        errors.append("썸네일 후보를 하나도 만들지 못했어요")
     return {"items": items, "pick": pick, "pick_why": d.get("pick_why", ""), "chosen": None, "errors": errors,
             "at": now_iso()}
+
+
+def frame_thumbs(app: Any, p: dict[str, Any], work: Path, video: Path, text: str = "") -> dict[str, Any]:
+    """0.7.1: 영상에서 장면 두 개를 뽑아 썸네일을 만든다(그림·연출안이 없거나 썸네일 만들기가 실패했을 때도 썸네일이 꼭 있게)."""
+    from .. import media
+
+    shape = shape_of(p)
+    r = renderer(app, shape)
+    design = thumb_design(app.cfg)
+    sc = p.get("script") or {}
+    text = text or str(sc.get("hook") or sc.get("title") or p.get("title") or "")
+    if "\n" not in text and len(plain_text(text)) > 11:
+        text = _two_lines(text)
+    seconds = float((p.get("video") or {}).get("seconds") or 0) or 10.0
+    items = []
+    errors: list[str] = []
+    for k, frac in enumerate((0.15, 0.5)):
+        fr = work / "thumbs" / f"frame{k}.jpg"
+        fr.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            media.run_ffmpeg(["-ss", f"{seconds * frac:.2f}", "-i", str(video), "-frames:v", "1", "-q:v", "3", str(fr)])
+            bg = Image.open(fr)
+            bg.load()
+        except Exception as e:
+            errors.append(f"장면 뽑기 {k + 1}: {str(e)[:100]}")
+            continue
+        img = thumbs.compose(bg, text, "top" if k == 0 else "bottom", r.look, shape, design=design)
+        name = f"thumbs/t{k}_f{hashlib.sha1((text + str(k) + design).encode()).hexdigest()[:6]}.jpg"
+        thumbs.save(img, work / name)
+        items.append({"file": name, "text": text, "layout": "top" if k == 0 else "bottom", "why": "영상 장면",
+                      "src": "영상 장면", "design": design})
+    return {"items": items, "pick": 0, "pick_why": "", "chosen": None, "errors": errors, "at": now_iso()}
+
+
+def plain_text(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "").replace("*", "")).strip()
+
+
+def _two_lines(text: str) -> str:
+    """긴 한 줄을 띄어쓰기에서 두 줄로(썸네일 글자가 너무 작아지지 않게)."""
+    words = plain_text(text).split(" ")
+    if len(words) < 2:
+        return text
+    best, cut = 10 ** 9, 1
+    for i in range(1, len(words)):
+        a, b = " ".join(words[:i]), " ".join(words[i:])
+        if abs(len(a) - len(b)) < best:
+            best, cut = abs(len(a) - len(b)), i
+    return " ".join(words[:cut]) + "\n" + " ".join(words[cut:])
+
+
+TIKTOK_COVER = (1080, 1440)       # 틱톡 커버는 3:4(웹 올리기의 '커버 업로드')
+
+
+def tiktok_cover(work: Path, thumb: Path) -> str:
+    """0.7.1: 고른 썸네일로 틱톡 커버(3:4)를 만든다. 썸네일 글자가 잘리지 않게 통째로 넣고 남는 곳은 흐린 그림으로.
+    돌려주는 값: output/<카드>/ 아래 상대 경로(이미 있으면 그대로)."""
+    from PIL import ImageEnhance, ImageFilter, ImageOps
+
+    st = thumb.stat()
+    name = f"thumbs/tt_{hashlib.sha1(f'{thumb.name}|{st.st_size}|{int(st.st_mtime)}'.encode()).hexdigest()[:10]}.jpg"
+    out = work / name
+    if out.is_file():
+        return name
+    W, H = TIKTOK_COVER
+    with Image.open(thumb) as im:
+        src = im.convert("RGB")
+    back = ImageOps.fit(src, (W // 6, H // 6), Image.BILINEAR).filter(ImageFilter.GaussianBlur(5)).resize((W, H))
+    canvas = ImageEnhance.Brightness(back).enhance(0.5)
+    scale = min(W / src.width, H / src.height)
+    fw, fh = max(1, int(src.width * scale)), max(1, int(src.height * scale))
+    canvas.paste(src.resize((fw, fh), Image.LANCZOS), ((W - fw) // 2, (H - fh) // 2))
+    for old in (work / "thumbs").glob("tt_*.jpg"):
+        old.unlink(missing_ok=True)
+    thumbs.save(canvas, out)
+    return name
+
+
+def ensure_thumbs(app: Any, p: dict[str, Any], work: Path) -> dict[str, Any] | None:
+    """0.7.1: 올리기 전에 썸네일이 꼭 있게. 없으면 영상에서 뽑아 만든 썸네일 정보를 돌려준다(있으면 None)."""
+    if chosen_thumb(p, work) is not None:
+        return None
+    v = (p.get("video") or {}).get("file")
+    if not v or not (work / v).is_file():
+        return None
+    th = frame_thumbs(app, p, work, work / v)
+    return th if th["items"] else None
 
 
 def chosen_thumb(p: dict[str, Any], work: Path) -> Path | None:

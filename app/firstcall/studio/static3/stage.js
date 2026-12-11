@@ -508,7 +508,8 @@ function docEdit(p, c) {
     (th.items || []).length ? h('div', {class: 'sdsec'}, h('h3', null, Number.isInteger(th.chosen) ? `썸네일 · ${th.chosen + 1}번으로 골랐어요` : `썸네일 후보 ${th.items.length}개 · 추천 ${(th.pick || 0) + 1}번`),
       h('div', {class: 'sdtiles th' + wide}, th.items.map((it, i) => h('figure', {class: 'sdt' + (i === pick ? ' on' : '')},
         h('img', {alt: `썸네일 후보 ${i + 1}`, loading: 'lazy', src: fileOf(c.bid, c.id, it.file, th.at)}),
-        h('figcaption', null, h('b', null, `${i + 1} `), i === pick ? (Number.isInteger(th.chosen) ? '고름' : '추천') : ''))))) : null);
+        h('figcaption', null, h('b', null, `${i + 1} `), i === pick ? (Number.isInteger(th.chosen) ? '고름' : '추천') : '',
+          it.design && typeof TS_NAMES !== 'undefined' && TS_NAMES[it.design] ? h('span', null, TS_NAMES[it.design]) : null))))) : null);
 }
 function docCheck(p, c) {
   const ch = p.checks;

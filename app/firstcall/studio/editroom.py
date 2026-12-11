@@ -14,7 +14,9 @@ from typing import Any
 
 from .. import director as D
 from .. import gemini as G
+from .. import thumbs as T
 from . import production as P
+from . import thumbstyle as TS
 from . import visual as V
 from .jobs import Job
 from .state import APPROVED, READY, StudioError, current_stage, now_iso
@@ -193,6 +195,17 @@ class EditRoomMixin:
                     q["direction"]["pick_why"] = d.get("pick_why", "")
                     q["thumbs"] = th
                 self.state.update_project(pid, save_th)  # type: ignore[attr-defined]
+                if thumbs_only.strip():
+                    # 0.7.1: 고쳐 달라고 한 말에서 '앞으로도' 지킬 취향을 이 채널 썸네일 규칙으로 배운다
+                    TS.record_ask(self.paths.data, pid, thumbs_only)  # type: ignore[attr-defined]
+                    before = TS.load(self.paths.data)["rules"]  # type: ignore[attr-defined]
+                    try:
+                        after = TS.learn(app.brain, self.paths.data, thumbs_only)  # type: ignore[attr-defined]
+                    except Exception:
+                        after = before
+                    new = [r for r in after if r not in before]
+                    if new:
+                        job.step(note="이 채널 썸네일 규칙에 더했어요: " + " · ".join(new[:3]))
                 return
             if talk:
                 job.step(0.1, "말씀하신 대로 연출안을 고치는 중이에요")
@@ -338,7 +351,15 @@ class EditRoomMixin:
                 raise StudioError("썸네일 번호가 맞지 않아요.")
             th["chosen"] = int(i)
             p["thumbs"] = th
-        self.state.update_project(pid, fn)  # type: ignore[attr-defined]
+        p = self.state.update_project(pid, fn)  # type: ignore[attr-defined]
+        # 0.7.1: 고른 디자인을 배운다. 다른 디자인을 계속 고르면 채널 디자인을 바꿀지 묻는다
+        th = p.get("thumbs") or {}
+        before = (TS.load(self.paths.data).get("suggest") or {}).get("design")  # type: ignore[attr-defined]
+        d = TS.record_pick(self.paths.data, pid, th.get("items") or [], int(i), int(th.get("pick") or 0))  # type: ignore[attr-defined]
+        sug = (d.get("suggest") or {}).get("design")
+        if sug and sug != before:
+            self.events.add(f"썸네일을 '{T.name_of(sug)}'으로 계속 고르셨어요. 이 채널 썸네일 디자인을 바꿀까요? "  # type: ignore[attr-defined]
+                            "영상 설정 · 브랜드 키트의 '썸네일 디자인'에서 [바꾸기]를 누르면 다음 영상부터 그렇게 만들어요.", "warn")
         return self.project_detail(pid)  # type: ignore[attr-defined]
 
     def thumbs_remake(self, pid: str, text: str = "") -> dict[str, Any]:

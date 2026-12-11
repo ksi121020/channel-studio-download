@@ -414,8 +414,10 @@ function thumbBox(p) {
     h('div', {class: 'thumbs ' + (p.shape === 'long' ? 'wide' : '')}, items.map((it, i) => h('button', {type: 'button', class: 'thumb ' + ((chosen ?? th.pick) === i ? 'sel' : ''),
       onclick: () => act(() => POST(`/api/projects/${p.id}/thumb`, {i}).then(d => { S.card.data = d; }), `${i + 1}번 썸네일로 골랐어요`)},
       h('img', {alt: `썸네일 후보 ${i + 1}`, loading: 'lazy', src: fileUrl(p.id, it.file, th.at)}),
-      h('div', {class: 'tcap'}, h('b', null, i + 1), i === th.pick ? h('span', {class: 'tag teal'}, '추천') : null, h('span', {class: 'muted small'}, it.src || ''))))),
-    h('p', {class: 'muted small'}, "썸네일 글자·배경을 바꾸거나 새로 만들려면 '이 영상 고치기'에 말씀하세요(예: 썸네일 글 더 세게)."));
+      h('div', {class: 'tcap'}, h('b', null, i + 1), i === th.pick ? h('span', {class: 'tag teal'}, '추천') : null, h('span', {class: 'muted small'}, it.src || ''),
+        it.design && typeof TS_NAMES !== 'undefined' ? h('span', {class: 'tdz'}, TS_NAMES[it.design] || '') : null)))),
+    h('p', {class: 'muted small'}, "썸네일 글자·배경을 바꾸거나 새로 만들려면 '이 영상 고치기'에 말씀하세요(예: 썸네일 글 더 세게). " +
+      "고르신 디자인과 고쳐 달라고 하신 말은 이 채널 썸네일 규칙으로 배워요(연결 센터 › 썸네일 디자인)."));
 }
 /* 검수(0.5.5): 프로그램이 스스로 보는 항목만. '막힘'(올리면 안 되는 것)만 고쳐야 넘어가고, '참고'는 넘어가는 데 상관없다.
    사람이 체크하는 칸('대표님이 직접 확인할 것')과 '전문가 확인'은 없앴다(자동으로 돌아가야 해서). */

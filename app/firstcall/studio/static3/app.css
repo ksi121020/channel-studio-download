@@ -1178,3 +1178,31 @@ button.calrow:hover { border-color: var(--teal-bd); }
 .sufoot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-top: 16px; }
 .su label.btn { display: inline-flex; align-items: center; cursor: pointer; }
 @media (max-width: 760px) { .subox { grid-template-columns: 1fr; } .sulist { flex-direction: row; flex-wrap: wrap; } .sulist li { flex: 1 1 140px; } }
+
+/* 0.7.1 채널 썸네일 디자인(연결 센터 · 새 채널 · 처음 설정) */
+.tscard h3.tsh { margin: 16px 0 4px; font-size: 13px; color: var(--text2); }
+.tsgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 8px 0 10px; }
+.tsgrid.tall { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.tsd { display: flex; flex-direction: column; gap: 4px; padding: 6px; text-align: left; background: var(--panel2);
+  border: 1px solid var(--line); border-radius: 8px; color: inherit; }
+.tsd:hover { border-color: var(--line4); }
+.tsd.on { border-color: var(--teal); box-shadow: 0 0 0 1px var(--teal) inset; background: var(--teal-bg); }
+.tsd img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 5px; background: var(--deep); display: block; }
+.tsgrid.tall .tsd img { aspect-ratio: 9 / 16; }
+.tsd .ph { display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9; border-radius: 5px; background: var(--deep); color: var(--mute); }
+.tsd .tn { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tsd .td { line-height: 1.35; }
+.tssug { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 10px; }
+.tsrefs { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+.tsref { position: relative; width: 120px; }
+.tsref img { width: 120px; height: 68px; object-fit: cover; border-radius: 5px; border: 1px solid var(--line); display: block; }
+.tsref .x { position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; border-radius: 50%; border: 0;
+  background: rgba(0,0,0,.7); color: #fff; line-height: 20px; padding: 0; }
+.tsadd { height: 68px; }
+.thumb .tdz { font-size: 11px; color: var(--dim2); }
+@media (max-width: 760px) {
+  .tsgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tsgrid.tall { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.suthumb { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line2); }
+.suthumb h3 { margin: 0 0 4px; font-size: 14px; }

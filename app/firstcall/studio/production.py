@@ -617,6 +617,16 @@ def edit(app: Any, state: StudioState, pid: str, job: Any, **_: Any) -> None:
             th = V.make_thumbs(app, p, work, d, spans, total, lambda t: job.step(note=t))
         except Exception as e:
             th = {"items": [], "pick": 0, "errors": [f"썸네일을 만들지 못했어요: {str(e)[:160]}"]}
+    if not (th.get("items") or []):
+        # 0.7.1(대표님: 롱폼이든 쇼츠든 썸네일은 항상): 예전 방식으로 만들었거나 썸네일 만들기가 실패해도
+        # 영상의 장면 두 개로 썸네일을 꼭 만든다
+        job.step(0.88, "영상 장면으로 썸네일을 만드는 중이에요")
+        try:
+            fr = V.frame_thumbs(app, p, work, Path(info["path"]))
+            fr["errors"] = list(th.get("errors") or []) + list(fr.get("errors") or [])
+            th = fr
+        except Exception as e:
+            th = {"items": [], "pick": 0, "errors": list(th.get("errors") or []) + [f"장면 썸네일도 만들지 못했어요: {str(e)[:120]}"]}
     made, reused = info.get("made") or [], info.get("reused") or []
     note = ("문제: " + "; ".join(problems)) if problems else f"{info['seconds']:.0f}초 영상 완성"
     if engine in ("2", "web") and reused:
@@ -1256,6 +1266,11 @@ def schedule(app: Any, state: StudioState, pid: str, job: Any, publish_at: str =
             slot = launch_slot(app, publish_at)
         else:
             slot = _slot(app, state, pid, publish_at)
+    made = V.ensure_thumbs(app, p, work)      # 0.7.1: 썸네일 없이 올리지 않는다(없으면 영상 장면으로 만든다)
+    if made:
+        state.update_project(pid, lambda q: q.update(thumbs=made))
+        p = state.project(pid)
+        job.step(note="썸네일이 없어서 영상 장면으로 썸네일을 만들었어요")
     body = upload_body(app, p, None if hold else slot, hold=hold)
     if split and hold:
         job.step(0.2, "쇼츠: 롱폼 공개 시각이 잡힐 때까지 비공개로 올려 두는 중이에요")
@@ -1266,6 +1281,11 @@ def schedule(app: Any, state: StudioState, pid: str, job: Any, publish_at: str =
     vid, notes = youtube.upload_with_notes(app.google.youtube, work / p["video"]["file"], body)
     thumb = V.chosen_thumb(p, work)
     thumb_error = ""
+    if thumb is not None and V.shape_of(p) == "short":
+        # 2026-12-11: 쇼츠 썸네일은 유튜브 처리가 끝난 뒤에 달아야 붙는다(유튜브 안내). 길어야 3분 기다린다
+        job.step(0.86, "쇼츠는 유튜브가 영상 처리를 끝낸 뒤에 썸네일을 달아야 해서 기다리는 중이에요(1~3분)")
+        if not youtube.wait_processed(app.google.youtube, vid):
+            notes.append("유튜브 처리가 늦어서 처리 중에 썸네일을 달았어요. 쇼츠에 안 보이면 '썸네일 다시 올리기'를 눌러 주세요.")
     if thumb is not None:
         job.step(0.9, "썸네일을 올리는 중이에요")
         try:
@@ -1354,6 +1374,9 @@ def fix_thumb(app: Any, state: StudioState, pid: str) -> str:
     """고른 썸네일을 유튜브에 다시 올린다(올릴 때 못 올렸거나, 올린 뒤에 다른 썸네일을 골랐을 때)."""
     p = state.project(pid)
     vid = _uploaded_id(p)
+    made = V.ensure_thumbs(app, p, work_dir(app, pid))      # 0.7.1: 없으면 영상 장면으로 만든다
+    if made:
+        p = state.update_project(pid, lambda q: q.update(thumbs=made))
     thumb = V.chosen_thumb(p, work_dir(app, pid))
     if thumb is None:
         raise StudioError("올릴 썸네일이 없어요. 썸네일을 먼저 만들어 주세요.")

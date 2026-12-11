@@ -600,10 +600,12 @@ class Brain:
         """연출 감독: 장면마다 그림·모션그래픽·화면 글자·소리와 썸네일 후보를 정한다(0.5.1). web: 엔진 3 채널."""
         from . import director as D
 
-        notes = str(self.cfg.get("viral_notes") or "")
-        system = D.system(self.channel_brief(), shape, style, max_images, has_images, notes, web=web)
+        viral = str(self.cfg.get("viral_notes") or "")
+        thumb = self.cfg.get("thumb") if isinstance(self.cfg.get("thumb"), dict) else None   # 0.7.1: 채널 썸네일 디자인·규칙
+        system = D.system(self.channel_brief(), shape, style, max_images, has_images, viral, web=web, thumb=thumb)
         user = D.user_text(script, shape, feedback, previous)
         if notes:       # 회의에서 이 영상에 대해 정한 것(썸네일 문구, 넣지 않을 것 등)
+            # 0.7.1: 예전에는 이 notes 를 '잘 터지는 공식'으로 덮어써서 회의에서 정한 것이 빠지고 공식이 두 번 들어갔다
             user += "\n\n회의에서 정한 것(꼭 지킬 것):\n" + notes
         return self.ask_json(system, user, D.schema(web), effort=self._effort("direct", "medium"))
 

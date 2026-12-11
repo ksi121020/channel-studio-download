@@ -138,9 +138,21 @@ const SU_BODY = {
         h('b', null, t.name), h('span', {class: 'small muted'}, t.blurb)))),
       S.su.tpl === 'custom' ? h('div', {style: 'margin-top:10px'}, kind) : null,
       h('div', {class: 'row', style: 'gap:8px;flex-wrap:wrap;margin-top:12px'}, name, h('button', {type: 'button', class: 'btn pri', onclick: make}, st.steps.channel ? '다시 정하기' : '이 채널로 정하기')),
-      st.steps.channel ? h('p', {class: 'suok'}, `✓ 첫 채널: ${(st.channel || {}).name} (${(st.channel || {}).template_name})`) : null];
+      st.steps.channel ? h('p', {class: 'suok'}, `✓ 첫 채널: ${(st.channel || {}).name} (${(st.channel || {}).template_name})`) : null,
+      st.steps.channel ? suThumb() : null];
   },
 };
+
+/* 0.7.1: 첫 채널 썸네일 디자인(고르지 않아도 돼요 · 나중에 연결 센터에서 바꾸고 견본·참고 썸네일도 넣어요) */
+function suThumb() {
+  tsLoad(false, 'main');
+  const v = S.ts && S.ts.bid === 'main' ? S.ts : null;
+  return h('div', {class: 'suthumb'},
+    h('h3', null, '썸네일 디자인(골라 두면 좋아요)'),
+    h('p', {class: 'small muted'}, '영상마다 썸네일 후보 3장을 만들어요: 2장은 고른 디자인으로, 1장은 다른 디자인으로요. 고르신 것과 고쳐 달라고 하신 말을 배워서 이 채널에 맞춰 가요. 안 고르면 가운데 큰 글자형으로 만들어요.'),
+    !v ? h('p', {class: 'muted small'}, '불러오는 중이에요…') : v.error ? h('p', {class: 'small', style: 'color:var(--red2)'}, v.error)
+      : tsPicker(v, (id, name) => tsSave({design: id}, `썸네일을 '${name}'으로 만들게요`, 'main')));
+}
 
 let suTimer = 0;
 function suPoll() {                    // 구글 로그인·메타 토큰 확인이 끝날 때까지 몇 초마다 다시 본다(최대 3분)
@@ -172,7 +184,8 @@ PAINT.setup = () => {
   const next = suNext(st);
   const cur = S.su.step || (next === 'done' ? 'channel' : next);
   const sk = new Set(st.skipped || []);
-  const sig = JSON.stringify([st, cur, S.su.busy, S.su.tpl, S.su.ytWait ? 1 : 0, S.su.igWait ? 1 : 0, (S.su.igChoices || []).map(a => a.ig_id)]);
+  const sig = JSON.stringify([st, cur, S.su.busy, S.su.tpl, S.su.ytWait ? 1 : 0, S.su.igWait ? 1 : 0, (S.su.igChoices || []).map(a => a.ig_id),
+    cur === 'channel' ? tsSig(S.ts) : 0]);
   once(R.su, sig, () => [
     h('div', {class: 'suhd'}, h('h1', null, '처음 설정'), h('span', {class: 'muted'}, `채널 스튜디오 ${st.version || ''} · 화면 순서대로 따라 하면 돼요`)),
     h('div', {class: 'subox'},

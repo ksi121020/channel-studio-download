@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from . import motion, sfx
+from . import thumbs as TH
 from .render2 import CAMERAS, SFX_CHOICES
 from .script import plain
 
@@ -70,17 +71,24 @@ DIRECTION_SCHEMA: dict[str, Any] = {
         },
         "thumbs": {
             "type": "array",
-            "description": "썸네일 후보 2~3개",
+            "description": "썸네일 후보 3개",
             "items": {
                 "type": "object",
                 "properties": {
+                    "design": {"type": "string", "enum": list(TH.DESIGNS), "description": "이 후보의 디자인"},
                     "text": {"type": "string", "description": "썸네일 글자 1~2줄(줄바꿈은 \\n), 한 줄 9자 안팎"},
+                    "tag": {"type": "string", "description": "꼬리표: 누구·무엇 이야기인지 8자 안팎(예: 플렉스 기사님). 없으면 빈칸"},
+                    "big": {"type": "string", "description": "큰 숫자형·비교형에 크게 쓸 숫자(대본에 있는 것만, 예: 1.5배). 없으면 빈칸"},
+                    "labels": {"type": "array", "items": {"type": "string"},
+                               "description": "비교형의 [왼쪽, 오른쪽] 이름표(각 8자 안팎). 비교형이 아니면 빈 목록"},
+                    "card_scene": {"type": "integer",
+                                   "description": "화면 카드(인물·화면 카드형)나 비교형 왼쪽에 쓸 장면 번호(0부터). 없으면 -1"},
                     "prompt": {"type": "string", "description": "영어 그림 설명(글자 없이)"},
                     "layout": {"type": "string", "enum": list(LAYOUTS)},
                     "scene": {"type": "integer", "description": "그림 대신 영상 장면을 바탕으로 쓸 때 장면 번호(0부터), 아니면 -1"},
                     "why": {"type": "string"},
                 },
-                "required": ["text", "prompt", "layout", "scene", "why"],
+                "required": ["design", "text", "tag", "big", "labels", "card_scene", "prompt", "layout", "scene", "why"],
                 "additionalProperties": False,
             },
         },
@@ -101,8 +109,25 @@ def schema(web: bool = False) -> dict[str, Any]:
     return sc
 
 
+def thumb_text(thumb: dict[str, Any] | None) -> str:
+    """연출 감독에게 줄 이 채널 썸네일 설정(디자인·규칙·참고 분석)."""
+    thumb = thumb or {}
+    mine = TH.clean_design(thumb.get("design"))
+    others = "\n".join(f"  - {k}: {TH.NAMES[k]} — {TH.DESCS[k]}" for k in TH.DESIGNS)
+    rules = [str(r) for r in thumb.get("rules") or [] if str(r).strip()]
+    out = (f"이 채널 썸네일 디자인: {mine}({TH.NAMES[mine]}) — {TH.DESCS[mine]}\n"
+           f"- 후보 3개 가운데 2개는 이 디자인({mine})으로, 1개는 이 영상에 어울리는 다른 디자인으로 짠다"
+           "(대표님이 다른 디자인을 고르면 그걸 배운다).\n"
+           f"- 고를 수 있는 디자인:\n{others}\n")
+    if rules:
+        out += "- 이 채널 썸네일 규칙(대표님이 정한 것·고르면서 배운 것, 꼭 지킬 것):\n" + "\n".join(f"  - {r}" for r in rules) + "\n"
+    if thumb.get("ref_notes"):
+        out += f"- 대표님이 좋다고 올린 참고 썸네일의 디자인(따라 할 것):\n  {thumb['ref_notes']}\n"
+    return out
+
+
 def system(brief: str, shape: str, style: str, max_images: int, has_images: bool, notes: str = "",
-           web: bool = False) -> str:
+           web: bool = False, thumb: dict[str, Any] | None = None) -> str:
     kind = "세로 쇼츠(9:16)" if shape == "short" else "가로 롱폼(16:9)"
     img_rule = (f"- 그림 장면은 영상 전체의 40~60%, 많아야 {max_images}장. 첫 장면(훅)은 되도록 강한 그림으로.\n"
                 + ("- 롱폼은 모션그래픽 장면 뒤에 실사 사진이 흐리게 깔린다(가까운 앞 그림 장면의 사진). 같은 사진이 너무 오래 깔리지 않게 "
@@ -135,9 +160,14 @@ def system(brief: str, shape: str, style: str, max_images: int, has_images: bool
         "- sfx: 장면이 바뀔 때 소리. 훅은 boom 이나 whoosh, 반전은 boom, 정답·결론은 ding, 나머지는 대부분 whoosh 나 none.\n"
         "- drop: 반전·충격 장면에서만 true(영상에 1~2번).\n"
         "- music: 영상 전체 분위기(bright 밝고 경쾌, calm 잔잔, tense 긴장, warm 따뜻, dramatic 반전·웅장).\n\n"
-        "썸네일(후보 2~3개):\n"
+        "썸네일(후보 3개):\n" + thumb_text(thumb) +
         "- text 는 극단적이고 궁금하게(대표님 방침). 그러나 영상 내용과 맞고 사실만. 1~2줄, 한 줄 9자 안팎, 강조는 *말*.\n"
-        "- prompt 는 영어 그림 설명: 큰 피사체 하나, 강한 대비, 감정이 보이게, 글자 없이.\n"
+        "- tag(꼬리표)는 누구·무엇 이야기인지 8자 안팎(인물·화면 카드형은 꼭, 뉴스형은 띠 글자). big 은 대본에 있는 숫자만"
+        "(큰 숫자형은 꼭). labels 는 비교형일 때만 [왼쪽, 오른쪽].\n"
+        "- card_scene: 인물·화면 카드형은 화면 카드로 얹을 장면(대표님이 넣은 캡처·앱 화면·카톡·전화 화면 장면이 가장 좋다), "
+        "비교형은 왼쪽(전·흔한 생각)에 쓸 장면. 없으면 -1.\n"
+        "- prompt 는 영어 그림 설명: 큰 피사체 하나, 강한 대비, 감정이 보이게, 글자 없이. 인물·화면 카드형은 감정이 보이는 실제 같은 한국 사람"
+        "(유명인 아님), 감성 일상형은 따뜻하고 자연스러운 일상 사진.\n"
         "- 후보끼리 각도를 다르게(충격형·질문형·비교형 등). pick 에 가장 잘될 번호와 까닭.\n"
         + (f"\n지금까지 분석한 '잘 터지는 공식'(참고):\n{notes}\n" if notes else "")
     )
@@ -161,7 +191,7 @@ def user_text(script: dict[str, Any], shape: str, feedback: str = "", previous: 
 NUM_RE = re.compile(r"\d[\d,.]*\s*(?:%|퍼센트|L|ml|mL|리터|잔|컵|번|일|시간|분|초|개|가지|원|만원|kg|g|배|명|살|년|달|주)?")
 
 
-def local(script: dict[str, Any], shape: str = "short") -> dict[str, Any]:
+def local(script: dict[str, Any], shape: str = "short", design: str = TH.DEFAULT_DESIGN) -> dict[str, Any]:
     """Claude 없이 규칙으로 짠 연출안(모션그래픽만)."""
     scenes = script.get("scenes") or []
     out: list[dict[str, Any]] = []
@@ -193,15 +223,16 @@ def local(script: dict[str, Any], shape: str = "short") -> dict[str, Any]:
         out.append(p)
     hook = plain(script.get("hook") or "")
     return {"style": "규칙으로 짠 기본 연출", "music": "calm", "scenes": out,
-            "thumbs": [{"text": hook[:18], "prompt": "", "layout": "center", "scene": 0, "why": "첫 장면"}],
+            "thumbs": [{"design": TH.clean_design(design), "text": hook[:18], "tag": "", "big": "", "labels": [],
+                        "card_scene": -1, "prompt": "", "layout": "center", "scene": 0, "why": "첫 장면"}],
             "pick": 0, "pick_why": "후보가 하나예요", "by": "규칙"}
 
 
 # ---------------------------------------------------------------------- 다듬기
 def normalize(d: dict[str, Any] | None, script: dict[str, Any], shape: str, max_images: int,
-              has_images: bool, web: bool = False) -> dict[str, Any]:
+              has_images: bool, web: bool = False, thumb_design: str = TH.DEFAULT_DESIGN) -> dict[str, Any]:
     """연출안을 안전한 모양으로: 장면 수 맞추기, 그림 수 제한, 목록 이어 보이기, 썸네일 번호 확인."""
-    base = local(script, shape)
+    base = local(script, shape, thumb_design)
     d = copy.deepcopy(d) if isinstance(d, dict) else {}
     scenes = list(d.get("scenes") or [])
     n = len(script.get("scenes") or [])
@@ -247,10 +278,17 @@ def normalize(d: dict[str, Any] | None, script: dict[str, Any], shape: str, max_
     if not thumbs:
         thumbs = base["thumbs"]
     for t in thumbs:
+        t["design"] = TH.clean_design(t.get("design"), TH.clean_design(thumb_design))
         t["layout"] = t.get("layout") if t.get("layout") in LAYOUTS else "center"
         sc_i = t.get("scene")
         t["scene"] = sc_i if isinstance(sc_i, int) and 0 <= sc_i < n else -1
+        c_i = t.get("card_scene")
+        t["card_scene"] = c_i if isinstance(c_i, int) and 0 <= c_i < n else -1
         t["text"] = str(t.get("text") or "")[:40]
+        t["tag"] = plain(str(t.get("tag") or "")).strip()[:14]
+        t["big"] = plain(str(t.get("big") or "")).strip()[:10]
+        t["labels"] = [plain(str(x)).strip()[:12] for x in (t.get("labels") or []) if str(x or "").strip()][:2] \
+            if isinstance(t.get("labels"), list) else []
         t["prompt"] = str(t.get("prompt") or "")[:1200]
         if not has_images and t["scene"] < 0:
             t["scene"] = 0
@@ -265,7 +303,7 @@ NO_BANDS = ("IMPORTANT: the photo must fill the entire frame from the very top e
             "Do not add blurred copies, bars, frames or bands above or below the subject.")
 
 
-def image_prompt(prompt: str, style: str, shape: str, thumb: bool = False) -> str:
+def image_prompt(prompt: str, style: str, shape: str, thumb: bool = False, design: str = "") -> str:
     """제미니에 보낼 그림 설명(글자 없이, 자막 자리 비우기)."""
     if shape == "short":
         frame = ("Vertical 9:16 frame. One single continuous photograph that fills the whole frame edge to edge. "
@@ -276,7 +314,10 @@ def image_prompt(prompt: str, style: str, shape: str, thumb: bool = False) -> st
                  "Keep the main subject slightly right of center; keep the lower third simple.")
     frame += (" No borders, no frames, no letterbox bars, no blurred bands at the top or bottom, no split screen, "
               "no collage, no picture-in-picture.")
-    if thumb:
+    if thumb and design in TH.PROMPT_HINT:
+        frame = ("YouTube thumbnail background photo. " + TH.PROMPT_HINT[design]["short" if shape == "short" else "long"]
+                 + " " + frame)
+    elif thumb:
         frame = ("YouTube thumbnail background photo, one big clear subject, strong contrast, dramatic light. "
                  "Put the subject in the middle or lower half; the upper part of the same photo should be a plain, "
                  "uncluttered background (wall, sky) where big title text will be placed later. " + frame)

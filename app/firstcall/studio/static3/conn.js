@@ -33,9 +33,10 @@ MOUNT.conn = () => {
   R.cnAlerts = h('section', {class: 'cnal', 'aria-labelledby': 'al-title'});
   R.cnOnce = h('section', {class: 'cnonce', 'aria-labelledby': 'once-title'});
   R.cnVid = h('div', {class: 'cnvid'});
+  R.cnThumb = h('div', {class: 'cnvid', id: 'thumbstyle'});      // 0.7.1 채널 썸네일 디자인
   R.gemKey = h('input', {class: 'in', type: 'password', autocomplete: 'off', placeholder: 'AI Studio 키 붙여넣기(대표님이 직접)', 'aria-label': '제미니 키'});
-  add(R.page, R.cnHead, h('div', {class: 'cnrow'}, R.cnTable, h('div', {class: 'cnside'}, R.cnLogin, R.cnAlerts)), R.cnOnce, R.cnVid);
-  loadConn(); pollNotify();
+  add(R.page, R.cnHead, h('div', {class: 'cnrow'}, R.cnTable, h('div', {class: 'cnside'}, R.cnLogin, R.cnAlerts)), R.cnOnce, R.cnVid, R.cnThumb);
+  loadConn(); pollNotify(); tsLoad(true);
 };
 PAINT.conn = () => {
   const f = document.activeElement;            // 칸에 붙여 넣는 중에는 다시 그리지 않는다(입력이 끊기지 않게)
@@ -76,6 +77,10 @@ PAINT.conn = () => {
     h('p', {class: 'small sub'}, '키·자동 시작·휴대폰 알림·기기 등록 같은 PC 전체 설정은 대표님이 해요. 내 채널의 계정 연결은 새 채널 화면의 ④ 계정 연결에서 해요.')]);
   else paintOnce();
   once(R.cnVid, JSON.stringify([S.bundle, S.state && S.state.rev, S.fonts && 1, S.armed]), () => videoSettingsCard());
+  const tj = job('thumbstyle');
+  if (S.tsJob && !tj) tsLoad(true);               // 견본 그리기·참고 썸네일 보기가 끝나면 새로 불러온다
+  S.tsJob = tj ? tj.id : '';
+  once(R.cnThumb, JSON.stringify([S.bundle, tsSig(S.ts), S.tsJob]), () => thumbStyleCard());
 };
 async function openLogin(a) {
   await act(() => POST(a.path, {}, a.bid), 'PC 화면에 로그인 창을 열었어요. 로그인 한 번만 해 주세요');
@@ -264,14 +269,14 @@ FOOT.conn = () => [['연결은 채널마다 따로 · 다른 채널과 섞이지
 FOOT.alert = () => [['PC에 있으면 화면에 바로 · 자리에 없으면 휴대폰으로'], '밤에는 급한 것만'];
 
 /* ---------------------------------------------------------------- 새 채널 · 차례대로(2026-12-06 대표님 요청)
-   ① 이름·틀 → ② 올릴 곳(인스타·페북만도 돼요) → ③ 채널 정보 → ④ 계정 연결(켠 곳만 · 나중에 더해도 돼요) → ⑤ 목소리 → ⑥ 방향·자동 제작.
+   ① 이름·틀 → ② 올릴 곳(인스타·페북만도 돼요) → ③ 채널 정보 → ④ 계정 연결(켠 곳만 · 나중에 더해도 돼요) → ⑤ 목소리 → ⑥ 썸네일 디자인(0.7.1) → ⑦ 방향·자동 제작.
    비용이 드는 키(Claude·일레븐랩스·제미나이)는 모든 채널이 대표님 키를 같이 써요. 채널마다 따로 연결하는 건 올리는 계정뿐.
    비밀번호·토큰·인증 코드는 대표님(또는 그 계정 주인)이 직접 넣어요. 예전 '새 채널 · 다섯 곳' 기능(켜기·끄기·계정 메모·연결·만들기)은 이 안에 그대로. */
 SCREENS.newch = {name: '새 채널 · 차례대로', flush: true};
 const PF = [['youtube', '유튜브', '영상 올리기 · 프로그램이 예약 업로드'], ['instagram', '인스타그램', '릴스 · 연결하면 프로그램이 올려요'],
   ['facebook', '페이스북 페이지', '페이지 영상 · 인스타와 같은 메타 연결로 프로그램이 올려요'], ['tiktok', '틱톡', '올릴 글을 만들어 드리면 딸깍으로 올리고 기록'],
   ['blog', '네이버 블로그', 'PC 스튜디오가 글쓰기 화면에 넣고 임시저장·발행']];
-const NW_STEPS = [['name', '이름·틀'], ['places', '올릴 곳'], ['info', '채널 정보'], ['link', '계정 연결'], ['voice', '목소리'], ['plan', '방향·자동 제작']];
+const NW_STEPS = [['name', '이름·틀'], ['places', '올릴 곳'], ['info', '채널 정보'], ['link', '계정 연결'], ['voice', '목소리'], ['thumb', '썸네일'], ['plan', '방향·자동 제작']];
 const NW_PRESETS = [['인스타·페북만', ['instagram', 'facebook']], ['유튜브 + 인스타·페북', ['youtube', 'instagram', 'facebook']],
   ['다섯 곳 모두', ['youtube', 'instagram', 'facebook', 'tiktok', 'blog']]];
 const META_SCOPES = 'instagram_basic, instagram_content_publish, pages_show_list, pages_read_engagement, business_management, pages_manage_posts';
@@ -294,6 +299,7 @@ function nwDone(bid) {                 // 단계마다 다 했는지(지금 설�
     info: !!(b.tagline || b.audience),
     link: PF.some(([k]) => on(k)) && (!on('youtube') || !!c.youtube) && (!(on('instagram') || on('facebook')) || !!c.instagram),
     voice: !!((c.voice || {}).ok),
+    thumb: !!(st.thumb || {}).chosen,
     plan: !!(st.direction || {}).confirmed,
   };
 }
@@ -317,7 +323,7 @@ PAINT.newch = () => {
   const linkJob = jobsOf(S.bundle).find(j => j.kind === 'link' && ['queued', 'running'].includes(j.status));
   if (S.nw.step === 'link' && !(st.connections || {}).instagram && S.nw.choicesFor !== S.bundle) loadIgChoices(S.bundle);
   once(R.nwHead, JSON.stringify([S.bundle, bname(S.bundle), (st.bundle || {}).first]), () => [h('h1', null, '새 채널 · 차례대로'),
-    h('span', {class: 'd'}, (st.bundle || {}).first ? `새 채널을 만들어요(②~⑥은 지금 고른 채널 ${bname(S.bundle)} 설정)` : `지금 설정하는 채널: ${bname(S.bundle)}`),
+    h('span', {class: 'd'}, (st.bundle || {}).first ? `새 채널을 만들어요(②~⑦은 지금 고른 채널 ${bname(S.bundle)} 설정)` : `지금 설정하는 채널: ${bname(S.bundle)}`),
     h('span', {class: 'r'}, '채널끼리 계정·글·자료가 섞이지 않아요')]);
   const mark = k => done[k] && (k === 'name' || done.name);
   once(R.nwSteps, JSON.stringify([S.nw.step, done]), () => NW_STEPS.map(([k, name], i) =>
@@ -325,9 +331,25 @@ PAINT.newch = () => {
       onclick: () => { S.nw.step = k; paint(); }}, h('span', {class: 'n'}, mark(k) ? '✓' : i + 1), name)));
   const sig = JSON.stringify([S.nw.step, S.bundle, st.rev, st.settings && st.settings.platforms, st.connections, st.bundle, st.direction && st.direction.confirmed,
     (st.auto || {}).on, bv.max, (bv.bundles || []).map(b => [b.id, b.name]), (bv.templates || []).length, S.nw.choices, linkJob && linkJob.status, S.armed,
-    !!(S.nw.tc && S.nw.tc.open)]);
-  once(R.nwBody, sig, () => [nwCost(), ({name: nwName, places: nwPlaces, info: nwInfo, link: nwLink, voice: nwVoice, plan: nwPlan}[S.nw.step] || nwName)(st, bv, linkJob), nwNav()]);
+    !!(S.nw.tc && S.nw.tc.open), S.nw.step === 'thumb' ? [tsSig(S.ts), (job('thumbstyle') || {}).id] : 0]);
+  if (S.nw.step === 'thumb') { const tj = job('thumbstyle'); if (S.tsJob && !tj) tsLoad(true); S.tsJob = tj ? tj.id : ''; }
+  once(R.nwBody, sig, () => [nwCost(), ({name: nwName, places: nwPlaces, info: nwInfo, link: nwLink, voice: nwVoice, thumb: nwThumb, plan: nwPlan}[S.nw.step] || nwName)(st, bv, linkJob), nwNav()]);
 };
+function nwThumb(st) {                 // 0.7.1: 이 채널 썸네일 디자인 고르기(건너뛰면 가운데 큰 글자형)
+  tsLoad(false);
+  const v = S.ts && S.ts.bid === S.bundle ? S.ts : null;
+  const busy = job('thumbstyle');
+  return h('div', {class: 'nwcard'},
+    h('h2', null, `⑥ ${bname(S.bundle)} · 썸네일 디자인`),
+    h('p', null, '이 채널 썸네일을 어떤 디자인으로 만들지 골라요. 롱폼·쇼츠 모두 영상마다 썸네일 후보 3장(이 디자인 2장 + 다른 디자인 1장)을 만들고, 고르신 것과 고쳐 달라고 하신 말을 배워서 이 채널에 맞춰 가요. 안 고르면 가운데 큰 글자형으로 만들어요.'),
+    !v ? h('p', {class: 'muted'}, '불러오는 중이에요…') : v.error ? h('p', {class: 'small', style: 'color:var(--red2)'}, v.error) : [
+      tsPicker(v, (id, name) => tsSave({design: id}, `이 채널 썸네일을 '${name}'으로 정했어요`)),
+      h('div', {class: 'row'},
+        h('button', {type: 'button', class: 'btn sm', disabled: !!busy || !v.has_key, onclick: () => act(() => POST('/api/thumbstyle/samples'), '이 채널 주제로 견본 6장을 그리는 중이에요(1~2분)')},
+          busy ? '그리는 중…' : '이 채널 주제로 견본 그리기'),
+        h('span', {class: 'muted small'}, v.has_key ? '제미니 그림 2장으로 이 채널에 맞춘 견본을 만들어요. 지금 보이는 건 디자인 그림이에요' : '제미니 키가 있으면 이 채널 주제로 견본을 그려요')),
+      h('p', {class: 'small sub'}, '좋아하는 다른 채널 썸네일을 올려 따라 하게 하거나 규칙을 적으려면 연결 센터 › 썸네일 디자인에서 해요.')]);
+}
 function nwCost() {
   return h('div', {class: 'nwcost'}, h('b', null, '💳 비용은 대표님 계정으로'),
     h('span', null, '대본·글(Claude), 목소리(일레븐랩스), 그림(제미나이) 키는 모든 채널이 대표님 키를 같이 써요. 새 채널에 넣을 키는 없어요. 채널마다 따로 연결하는 건 영상을 올리는 계정(유튜브·인스타·페북)뿐이고, 올리는 것 자체는 돈이 들지 않아요.'));
@@ -589,7 +611,7 @@ function nwVoice(st) {
 }
 function nwPlan(st) {
   const d = st.direction || {}, a = st.auto || {};
-  return h('div', {class: 'nwcard'}, h('h2', null, `⑥ ${bname(S.bundle)} · 방향 정하고 자동 제작 시작`),
+  return h('div', {class: 'nwcard'}, h('h2', null, `⑦ ${bname(S.bundle)} · 방향 정하고 자동 제작 시작`),
     h('p', null, d.confirmed ? (a.on ? `방향을 확정했고 자동 제작이 켜져 있어요(${a.full ? '전체 자동' : '반자동'}).` : '방향을 확정했어요. 자동 제작은 꺼져 있어요.') : '아직 방향을 정하지 않았어요.'),
     h('p', {class: 'small sub'}, '회의실에서 이 채널이 누구에게 무엇을 줄지(방향)를 정하고 한 달 계획을 확정하면, 그때부터 계획대로 자동으로 만들어요. 반자동이면 검수 통과는 대표님이 눌러요.'),
     h('div', {class: 'row'}, h('button', {type: 'button', class: 'btn pri', onclick: () => go('meet')}, '회의실로 가기'),

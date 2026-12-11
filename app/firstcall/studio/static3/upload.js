@@ -49,6 +49,10 @@ function grabVideo(pid, file, title) {
   const a = h('a', {href: fileOf(S.bundle, pid, file), download: `${String(title || pid).replace(/[\\/:*?"<>|]/g, '').slice(0, 40)}.mp4`});
   document.body.appendChild(a); a.click(); a.remove();
 }
+function grabCover(pid, file, title) {   // 0.7.1: 틱톡 '커버 업로드'에 넣을 3:4 썸네일
+  const a = h('a', {href: fileOf(S.bundle, pid, file), download: `${String(title || pid).replace(/[\\/:*?"<>|]/g, '').slice(0, 40)}_커버.jpg`});
+  document.body.appendChild(a); a.click(); a.remove();
+}
 function whenText(iso) { return iso ? `${md(iso)} ${hm(iso)}` : ''; }
 function stateTag(x, mode, live, publishAt, goAt) {
   if (!x) return h('span', {class: 'tag'}, '—');
@@ -235,12 +239,15 @@ function upActions(row, p, si, x, jobs) {
   }
   if (k === 'blog') out.push(blogSetup(row, x, busy));
   if (k === 'tiktok') {
-    out.push(h('p', {class: 'small sub'}, '틱톡은 공식 자동 올리기가 막혀 있어서 딸깍 한 번이에요: 글이 복사되고, 영상이 내려받아지고, 틱톡 올리기 화면이 열려요. 영상을 끌어다 놓고 글을 붙여 넣은 뒤 게시하세요.'));
-    row2.push(h('button', {type: 'button', class: 'btn sm pri', disabled: x.blocked, onclick: () => { copyText(fin.text || '', '틱톡 글을 복사했어요'); grabVideo(row.id, row.video, row.title); window.open(UP_OPEN.tiktok, '_blank', 'noopener'); }}, '딸깍 · 틱톡에 올리기'));
+    out.push(h('p', {class: 'small sub'}, '틱톡은 공식 자동 올리기가 막혀 있어서 딸깍 한 번이에요: 글이 복사되고, 영상과 커버(썸네일)가 내려받아지고, 틱톡 올리기 화면이 열려요. ' +
+      '영상을 끌어다 놓고 → \'커버 편집\' → \'커버 업로드\'에 받은 커버(…_커버.jpg)를 넣고 → 글을 붙여 넣은 뒤 게시하세요.'));
+    row2.push(h('button', {type: 'button', class: 'btn sm pri', disabled: x.blocked, onclick: () => { copyText(fin.text || '', '틱톡 글을 복사했어요'); grabVideo(row.id, row.video, row.title); if (row.tt_cover) grabCover(row.id, row.tt_cover, row.title); window.open(UP_OPEN.tiktok, '_blank', 'noopener'); }}, '딸깍 · 틱톡에 올리기'));
+    if (row.tt_cover) row2.push(h('button', {type: 'button', class: 'btn sm', onclick: () => grabCover(row.id, row.tt_cover, row.title)}, '커버 받기'));
   }
   if (k !== 'blog') {
     row2.push(h('button', {type: 'button', class: 'btn sm', onclick: () => copyText(fin.text || '', '글을 복사했어요')}, '글 복사'));
     row2.push(h('button', {type: 'button', class: 'btn sm', onclick: () => grabVideo(row.id, row.video, row.title)}, '영상 받기'));
+    if (k !== 'tiktok' && row.thumb) row2.push(h('button', {type: 'button', class: 'btn sm', onclick: () => grabCover(row.id, row.thumb, row.title)}, '썸네일 받기'));
     if (k !== 'tiktok') row2.push(h('a', {class: 'btn sm ghost', href: UP_OPEN[k], target: '_blank', rel: 'noopener'}, `${UP_NAME[k]} 열기`));
   }
   if (k !== 'blog' || x.mode === 'manual' || post.state === 'draft') {

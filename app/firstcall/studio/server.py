@@ -39,7 +39,7 @@ STATIC3 = Path(__file__).parent / "static3"   # 0.5.0 새 화면(3안), PC·휴�
 APP_NAME = "firstcall-studio"
 COOKIE = "fc_studio"
 IDLE_EXIT_SECONDS = 20 * 60          # 창을 닫고 이만큼 지나면 스스로 꺼진다
-FILE_DIR_RE = re.compile(r"^([PM]\d{8}-\d{2}|_test)$")
+FILE_DIR_RE = re.compile(r"^([PM]\d{8}-\d{2}|_test|_thumb)$")   # 0.7.1: _thumb = 썸네일 디자인 그림·견본·참고 사진
 FILE_SUBDIRS = ("board", "img", "thumbs", "blog", "chat")  # 0.5.1: 연출안 미리 보기, 장면 그림, 썸네일 · 0.5.2: 블로그 사진 · 0.6.3: 대화에 붙인 파일
 NAME_RE = re.compile(r"^[^/\\:*?\"<>|]+$")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -353,6 +353,36 @@ def _project_thumb(s: Studio, m: Any, q: dict, b: dict) -> Any:
 @route("POST", f"/api/projects/{ID}/thumbs")
 def _project_thumbs(s: Studio, m: Any, q: dict, b: dict) -> Any:
     return s.thumbs_remake(m.group(1), str(b.get("text") or ""))
+
+
+@route("GET", "/api/thumbstyle")
+def _thumbstyle(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return s.thumbstyle()
+
+
+@route("POST", "/api/thumbstyle")
+def _thumbstyle_save(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return s.thumbstyle_save({k: b[k] for k in ("design", "rules") if k in b})
+
+
+@route("POST", "/api/thumbstyle/suggest")
+def _thumbstyle_suggest(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return s.thumbstyle_suggest(b.get("accept") is True)
+
+
+@route("POST", "/api/thumbstyle/samples")
+def _thumbstyle_samples(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return {"job": s.thumbstyle_samples().id}
+
+
+@route("POST", "/api/thumbstyle/analyze")
+def _thumbstyle_analyze(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return {"job": s.thumbstyle_analyze().id}
+
+
+@route("POST", "/api/thumbstyle/ref/delete")
+def _thumbstyle_ref_delete(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return s.thumbstyle_ref_delete(str(b.get("name") or ""))
 
 
 @route("POST", f"/api/projects/{ID}/shorts")
@@ -1013,7 +1043,8 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/footage/([A-Z]\d{8}-\d{2})/file", path)
             clone = path == "/api/voice/clone/file"          # 2026-12-06: 목소리 복제용 녹음 파일 올리기
             chat = re.fullmatch(r"/api/chat/([PM]\d{8}-\d{2})/file", path)   # 0.6.3: 회의방·편집실 대화에 사진·영상 붙이기
-            if not m and not clone and not chat:
+            ref = path == "/api/thumbstyle/ref"                 # 0.7.1: 참고 썸네일(좋아하는 썸네일 사진) 올리기
+            if not m and not clone and not chat and not ref:
                 return no(404, "없는 주소예요.")
             who = self._who()
             bid = self.headers.get("X-Bundle") or (query.get("b") or [""])[0] or \
@@ -1025,6 +1056,19 @@ class Handler(BaseHTTPRequestHandler):
             if n <= 0 or n > 8 * 1024 ** 3:
                 return no(413, "영상은 8GB까지 올릴 수 있어요.")
             studio = srv.hub.studio(bid)
+            if ref:
+                if n > 25 * 1024 ** 2:
+                    return no(413, "참고 썸네일은 25MB까지 올릴 수 있어요.")
+                try:
+                    target = studio.thumbstyle_ref_target((query.get("name") or ["ref.jpg"])[0])
+                except StudioError as e:
+                    return no(400, str(e))
+                data = self.rfile.read(n)
+                if len(data) < n:
+                    return no(400, "사진을 다 받지 못했어요. 다시 올려 주세요.")
+                target.write_bytes(data)
+                srv.last_seen = time.time()
+                return self._json(studio.thumbstyle_ref_received(target))
             if chat:
                 name = (query.get("name") or ["photo.jpg"])[0]
                 if n > studio.chat_limit(name):
