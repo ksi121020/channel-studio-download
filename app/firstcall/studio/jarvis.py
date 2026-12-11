@@ -19,7 +19,6 @@ import json
 import re
 import secrets
 import shutil
-import subprocess
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -29,8 +28,10 @@ from typing import Any
 from .. import media
 from .. import motion
 from .. import profile as profmod
+from .. import qa
 from .. import render2
 from ..director import WEB_TEMPLATES
+from . import footclip as FC
 from . import meeting as M
 from . import production as P
 from . import visual as V
@@ -66,12 +67,20 @@ AGENT_HOW = (
     "- 이미 만들고 있거나 다 만든 영상을 고쳐 달라고 하면(자막·말·화면·목소리·빠르기·썸네일·사진 넣기) fix 로 그 영상에 넘긴다. "
     "request 에는 대표님 말을 그대로, 장면 번호·시간이 있으면 같이 적는다.\n"
     "- 제작을 멈추라고 하면 stop, 이어서 하라고 하면 resume.\n"
-    "- 대표님이 사진·영상을 붙이면 보고 말한다. 붙인 사진을 장면이나 썸네일에 넣으라고 하면 use_file 로 넣는다"
-    "(file 은 붙인 파일 이름 그대로, scene 은 1부터, 썸네일이면 \"thumb\": true).\n"
+    "- 대표님이 사진·영상을 붙이면 보고 말한다. 영상은 처음부터 끝까지 고루 뽑은 장면(괄호 안은 시각)으로 보고, "
+    "무엇이 나오는지(동작·장소·몇 초쯤 무엇) 정확히 말한다. 장면 몇 장만 보고 짐작한 것은 짐작이라고 말한다.\n"
+    "- 회의에 붙인 영상은 그 회의에서 확정한 편을 만들 때 프로그램이 말과 맞는 장면에 알아서 넣는다. 그러니 대본은 영상에 실제로 "
+    "나오는 동작·장면에 맞게 쓴다. 특정 장면에 넣으라고 하면 use_file 로 넣는다(file 은 붙인 파일 이름 그대로, scene 은 1부터, "
+    "영상이면 start 에 몇 초부터인지, 사진을 썸네일로 넣으면 \"thumb\": true). 영상 넣기는 그 편의 장면(연출안)이 생긴 뒤에 된다.\n"
+    "- 이 채널 목소리를 아직 안 골랐으면 제작이 목소리 단계 앞에서 기다린다(지금 상황의 [목소리]를 본다). 제작을 시키거나 이어서 하라고 "
+    "할 때 목소리가 없으면 그 사실을 먼저 말한다. 대표님이 원하는 목소리를 말하면 voice 로 정한다(want 에 바라는 목소리를 적는다: "
+    "성별·나이·말투·분위기). 대표님이 정하지 않았으면 추천 하나와 함께 묻는다. 정하지 않은 목소리를 '○○ 목소리로 만들어요'라고 말하지 않는다.\n"
     "- 그림을 그려 보여 달라고 하면 picture.\n"
     "- 채널 방향(누구에게·무엇을·말투·올리는 주기·하지 않을 것)이 새로 정해지면 remember 를 낸다. 방향서는 안 보이는 곳에 남는다.\n"
     "- 할 일은 답 맨 끝에 한 번만 <actions>[…]</actions> 로 적는다(JSON 배열). 할 일이 없으면 적지 않는다. 이 표시는 대표님께 설명하지 않는다.\n"
     "- 할 일을 냈으면 답에서 '…를 시작할게요', '…에 넣었어요'처럼 한 줄로 말한다. 된 일은 프로그램이 답 아래에 따로 붙인다.\n"
+    "- '하겠다'고 말한 일은 반드시 할 일로 낸다(0.7.2: '이어서 만들게요'라고 하고 아무것도 안 한 적이 있다). 할 일로 낼 수 없는 일이면 "
+    "하겠다고 말하지 말고, 왜 못 하는지와 대신 할 수 있는 것을 말한다.\n"
     "할 일 모양(날짜는 2026-12-09 처럼, video 는 영상 목록의 번호):\n"
     '  {"do":"plan","date":"2026-12-09","title":"제목","hook":"첫 한마디","note":"메모","old_title":"바꿀 때 예전 제목"}\n'
     '  {"do":"unplan","date":"2026-12-09","title":"제목"}\n'
@@ -79,9 +88,25 @@ AGENT_HOW = (
     '  {"do":"fix","video":"P20261207-02","request":"고칠 내용"}\n'
     '  {"do":"stop","video":"P20261207-02"}   {"do":"resume","video":"P20261207-02"}\n'
     '  {"do":"use_file","file":"chat/1207_0412_ab12cd.jpg","video":"P20261207-02","scene":3}\n'
+    '  {"do":"use_file","file":"chat/1211_101500_ab12cd.mp4","video":"P20261211-01","scene":3,"start":12.5}\n'
+    '  {"do":"voice","want":"밝고 친근한 20~30대 여자 목소리, 브이로그 말투"}\n'
     '  {"do":"picture","text":"그릴 그림 설명"}\n'
     '  {"do":"remember"}\n'
 )
+
+# 0.7.2: 답에서 '지금 하겠다'고 한 말(할 일을 빠뜨렸는지 볼 때)
+PROMISE_RE = re.compile(r"(시작할게요|시작하겠습니다|만들게요|만들겠습니다|이어서\s*만들|이어서\s*할게요|넣을게요|넣어\s*둘게요|"
+                        r"고칠게요|바꿀게요|바꿔\s*둘게요|멈출게요|멈춰\s*둘게요|정할게요|정해\s*둘게요|그릴게요|계획에\s*넣)")
+RECOVER_SCHEMA: dict[str, Any] = _obj({
+    "actions": {"type": "array", "description": "답에서 지금 바로 하겠다고 한 일. 없으면 빈 목록",
+                "items": _obj({"do": _S, "video": _S, "date": _S, "title": _S, "request": _S, "file": _S,
+                               "scene": {"type": "integer"}, "start": {"type": "number"}, "want": _S, "text": _S,
+                               "hook": _S, "note": _S, "old_title": _S})},
+})
+VID_FRAMES = (0.05, 0.23, 0.41, 0.59, 0.77, 0.95)       # 0.7.2 붙인 영상에서 뽑는 장면(처음부터 끝까지 고루 6장)
+VOICE_WAIT = ("⚠ 이 채널 목소리를 아직 안 골라서 영상이 목소리 단계 앞에서 기다려요. '밝은 여자 목소리로 해'처럼 말씀해 주시면 "
+              "바로 정하고 이어서 만들어요(묶음 설정 › 목소리 오디션에서 들어 보고 골라도 돼요)")
+VOICE_PICK_SCHEMA: dict[str, Any] = _obj({"id": _S, "why": _S})
 
 # ---------------------------------------------------------------------- 0.6.4 회의방을 더 똑똑하게
 MEETING_CHARS = 150_000         # 회의방이 기억하는 대화 길이(글자). 예전엔 최근 40마디만 봤다
@@ -143,8 +168,9 @@ FIX_SCHEMA: dict[str, Any] = _obj({
     "scenes": {"type": "array", "description": "화면(연출)을 바꿀 장면. 바꾸지 않는 칸은 빈 글자·빈 목록",
                "items": _obj({"scene": {"type": "integer"}, "visual": _S, "motion": _S, "title": _S, "items": _strs(),
                               "number": _S, "camera": _S, "image_prompt": _S})},
-    "files": {"type": "array", "description": "붙인 사진을 넣을 곳. scene 은 장면 번호(1부터), 썸네일이면 0",
-              "items": _obj({"file": _S, "scene": {"type": "integer"}})},
+    "files": {"type": "array", "description": "붙인 사진·영상을 넣을 곳. scene 은 장면 번호(1부터), 사진을 썸네일로 넣으면 0. "
+                                             "영상이면 start 에 몇 초부터 틀지(사진이면 0)",
+              "items": _obj({"file": _S, "scene": {"type": "integer"}, "start": {"type": "number"}})},
     "voice_redo": {"type": "boolean", "description": "목소리를 새로 녹음할지(높낮이·발음·말투가 문제일 때)"},
     "voice_note": {"type": "string", "description": "목소리를 새로 녹음할 때 바라는 점(없으면 빈 글자)"},
     "speed": {"type": "number", "description": "읽는 빠르기를 바꿀 때 새 값(0.8~1.4). 그대로면 0"},
@@ -161,6 +187,8 @@ FIX_HOW = (
     "motion 은 다음 가운데 하나: {templates}. camera 는 {cameras}. 화면 글자에서 강조할 말은 *별표*로 감싼다. "
     "새 AI 그림이 필요하면 visual=image 와 image_prompt(영어, 글자 없는 실사 사진 묘사)를 쓴다.\n"
     "- 대표님이 붙인 사진을 장면이나 썸네일에 넣으라고 하면 files 에 파일 이름 그대로 적는다(썸네일은 scene 0).\n"
+    "- 대표님이 붙인 영상을 장면에 넣으라고 하면 files 에 영상 파일 이름과 장면 번호, start(몇 초부터)를 적는다. "
+    "이미 대표님 영상이 들어간 장면에서 다른 구간을 보여 달라고 하면 그 영상 파일과 새 start 를 적는다.\n"
     "- 목소리 높낮이·발음·말투가 이상하다고 하면 voice_redo=true 와 voice_note. 빠르기를 바꾸라고 하면 speed.\n"
     "- 썸네일 글을 바꾸라고 하면 thumb_text 에 바라는 점을 쓴다.\n"
     "- 뜻이 분명하지 않으면 아무것도 고치지 말고 ask=true 와 reply 에 질문 하나.\n"
@@ -235,24 +263,18 @@ class JarvisMixin:
         return IMG_MAX if Path(name or "").suffix.lower() in IMG_EXT else VID_MAX
 
     def chat_received(self, ref: str, target: Path, original: str) -> dict[str, Any]:
-        """받은 파일 정보. 영상은 첫·가운데·끝 장면을 사진으로 뽑아 둔다(Claude 가 영상을 볼 수 있게)."""
+        """받은 파일 정보. 영상은 처음부터 끝까지 고루 6장면을 사진으로 뽑아 둔다(Claude 가 영상을 볼 수 있게).
+
+        0.7.2 보완(2026-12-11 쭉쭉언니): 길이를 ffprobe 로 재서 대표님 PC(ffprobe 없음)에서는 늘 0초로 읽혔고, 세 장면이 모두
+        첫 장면이었다. 그래서 회의방이 '영상이 0초라 제대로 안 올라왔다'고 잘못 말하고, 첫 장면만 보고 동작을 잘못 짚었다."""
         kind = "image" if target.suffix.lower() in IMG_EXT else "video"
         info: dict[str, Any] = {"file": f"{CHAT_SUB}/{target.name}", "kind": kind,
                                 "name": Path(original or target.name).name[:80], "bytes": target.stat().st_size}
         if kind == "video":
-            secs = _probe_seconds(target)
-            info["seconds"] = round(secs, 1)
-            frames = []
-            for k, frac in enumerate((0.08, 0.5, 0.92)):
-                out = target.with_name(f"{target.stem}_f{k + 1}.jpg")
-                try:
-                    media.run_ffmpeg(["-ss", f"{max(0.0, secs * frac):.2f}", "-i", str(target), "-frames:v", "1",
-                                      "-vf", "scale='min(1280,iw)':-2", "-q:v", "4", str(out)])
-                    if out.exists():
-                        frames.append(f"{CHAT_SUB}/{out.name}")
-                except Exception:
-                    pass
-            info["frames"] = frames
+            meta = video_meta(target)
+            info["seconds"] = meta["seconds"]
+            info["frames"] = list(meta["frames"])
+            info["times"] = list(meta["times"])
         return info
 
     def _clean_files(self, ref: str, files: Any) -> list[dict[str, Any]]:
@@ -270,7 +292,12 @@ class JarvisMixin:
             fr = [x for x in (f.get("frames") or []) if isinstance(x, str) and re.fullmatch(rf"{CHAT_SUB}/[0-9A-Za-z_\-]+\.jpg", x)
                   and (base / x).is_file()]
             if fr:
-                item["frames"] = fr[:3]
+                item["frames"] = fr[:len(VID_FRAMES)]
+            if isinstance(f.get("times"), list):
+                try:
+                    item["times"] = [round(float(t), 1) for t in f["times"]][:len(VID_FRAMES)]
+                except (TypeError, ValueError):
+                    pass
             if f.get("seconds"):
                 try:
                     item["seconds"] = float(f["seconds"])
@@ -289,9 +316,27 @@ class JarvisMixin:
                 if b:
                     out += [{"type": "text", "text": f"[붙인 사진 {f['file']} ({f.get('name', '')})]"}, b]
             else:
-                shots = [b for b in (_img_block(base / x, 900) for x in (f.get("frames") or [])[:3]) if b]
+                # 0.7.2: 예전에 0초로 읽혀 첫 장면만 세 장 뽑힌 영상도 여기서 다시 읽는다(한 번 읽으면 옆 파일에 남는다)
+                meta = {"seconds": float(f.get("seconds") or 0), "frames": list(f.get("frames") or []),
+                        "times": list(f.get("times") or []), "w": 0, "h": 0}
+                try:
+                    if (base / f["file"]).is_file():
+                        meta = video_meta(base / f["file"])
+                except Exception:
+                    pass
+                times = list(meta.get("times") or [])
+                shots: list[dict[str, Any]] = []
+                for k, x in enumerate((meta.get("frames") or [])[:len(VID_FRAMES)]):
+                    b = _img_block(base / x, 720)
+                    if b:
+                        if k < len(times):
+                            shots.append({"type": "text", "text": f"({_clock(times[k])})"})
+                        shots.append(b)
+                w, h = int(meta.get("w") or 0), int(meta.get("h") or 0)
+                size = f", {'가로' if w >= h else '세로'} {w}×{h}" if w and h else ""
                 out.append({"type": "text", "text": f"[붙인 영상 {f['file']} ({f.get('name', '')}, "
-                                                    f"{f.get('seconds', 0):.0f}초) — 처음·가운데·끝 장면]"})
+                                                    f"{float(meta.get('seconds') or 0):.0f}초{size}) — 처음부터 끝까지 고루 뽑은 장면"
+                                                    f" {len([s for s in shots if s.get('type') == 'image'])}장(괄호 안은 시각)]"})
                 out += shots
         return out
 
@@ -448,16 +493,41 @@ class JarvisMixin:
         return "🗑 " + ", ".join(f"{_md(x['date'])} '{x.get('title', '')}'" for x in gone) + " 계획에서 뺐어요"
 
     # ================================================================== 회의방 답(자비스)
+    def _voice_state(self) -> tuple[bool, str]:
+        """이 묶음 목소리를 골랐는지와 그 이름(0.7.2: 회의방이 '목소리 단계 앞에서 기다림'을 알고 말하게)."""
+        if not self.auto_allowed():  # type: ignore[attr-defined]
+            return True, "설정 화면에서 정한 목소리"     # 첫 묶음(예약 작업으로 만드는 곳)은 목소리를 설정 화면에서 정한다
+        a = (self.state.settings().get("auto") or {})  # type: ignore[attr-defined]
+        return bool(a.get("voice_ok")), str(a.get("voice") or "")
+
+    def _wait_reason(self, p: dict[str, Any], voice_ok: bool) -> str:
+        """영상 카드가 왜 안 움직이는지(짧게). 움직이는 중이거나 까닭이 없으면 빈 글."""
+        st = current_stage(p)
+        a = p.get("auto") or {}
+        if st in ("check", "schedule", "done") or self.jobs.pending(ref=p["id"]):  # type: ignore[attr-defined]
+            return ""
+        if a.get("hold"):
+            return "멈춤: " + str(a.get("hold"))[:60]
+        state = p["stages"][st]["state"]
+        if state == FAILED:
+            return "실패: " + str(p["stages"][st].get("error") or "")[:80]
+        if a.get("on") and st == "voice" and state == IDLE and not voice_ok:
+            return "목소리를 안 골라서 목소리 단계 앞에서 기다림"
+        if not a.get("on") and state == IDLE:
+            return "자동 제작에 안 들어가 있음"
+        return ""
+
     def _videos_text(self) -> str:
         rows = []
+        voice_ok, _ = self._voice_state()
         for p in self.state.projects(include_archived=False):  # type: ignore[attr-defined]
             st = current_stage(p)
             up = p.get("upload") or {}
             when = (up.get("publish_at") or "")[:16].replace("T", " ") or str(p.get("plan_date") or "")
-            a = p.get("auto") or {}
+            why = self._wait_reason(p, voice_ok)
             state = ("올림/예약" if up.get("youtube_id") else
                      "검수 기다림" if st == "check" and p["stages"]["check"]["state"] == READY else
-                     f"{STAGE_TXT.get(st, st)} 단계" + (" (멈춤: " + str(a.get("hold"))[:60] + ")" if a.get("hold") else ""))
+                     f"{STAGE_TXT.get(st, st)} 단계" + (f" ({why})" if why else ""))
             rows.append(f"- {p['id']} · {(p.get('script') or {}).get('title') or p['title']} · {state}"
                         + (f" · 올릴 날 {when}" if when else "") + (" · 목소리·영상 있음" if p.get("video") else ""))
         return "\n".join(rows) or "(아직 없음)"
@@ -496,8 +566,31 @@ class JarvisMixin:
                              think=True, info=info, tools_extra=MEETING_TOOLS,
                              on_tool=lambda name, inp: self._meeting_tool(mid, name, inp), cache=True)
         text, acts = split_actions(out["text"])
+        if not acts and PROMISE_RE.search(text or ""):
+            # 0.7.2(2026-12-11): '멈춘 데부터 이어서 만들게요'라고 답하고 할 일을 안 적어서 아무것도 안 됐다.
+            # 하겠다는 말이 있는데 할 일이 없으면 한 번 더 물어 할 일을 받아 낸다(대표님 답을 기다리는 일은 빼고)
+            try:
+                acts = self._recover_actions(brain, text)
+            except Exception:
+                acts = []
         return {"text": text or "알겠어요.", "actions": acts, "citations": out.get("citations") or [],
                 "looked": list(out.get("looked") or []), "effort": effort}
+
+    def _recover_actions(self, brain: Any, text: str) -> list[dict[str, Any]]:
+        system = ("너는 회의방 비서다. 아래 글은 방금 대표님께 한 답이다. 이 답에서 '지금 바로 하겠다'고 한 일이 있으면 할 일 목록으로 "
+                  "적는다. '확정하시면 …', '말씀해 주시면 …'처럼 대표님 답을 기다리는 일, 이미 끝난 일, 할 일 모양에 없는 일은 적지 않는다. "
+                  "그런 일이 없으면 빈 목록. 쓰지 않는 칸은 빈 글이나 0으로 둔다.\n" + AGENT_HOW
+                  + "\n[영상 목록]\n" + self._videos_text())
+        out = brain.ask_json(system, text, RECOVER_SCHEMA, effort="low")
+        known = ("plan", "unplan", "produce", "fix", "stop", "resume", "use_file", "voice", "picture", "remember")
+        acts: list[dict[str, Any]] = []
+        for a in out.get("actions") or []:
+            do = str(a.get("do") or "")
+            if do not in known:
+                continue
+            clean = {k: v for k, v in a.items() if k != "do" and v not in ("", None) and not (k in ("scene", "start") and not v)}
+            acts.append({"do": do, **clean})
+        return acts[:6]
 
     def _meeting_context(self, brain: Any, prof: dict[str, Any], mid: str) -> str:
         """대표님 말 바로 앞에 붙이는 '지금 상황'(그날그날 바뀌는 것). 대표님이 한 말이 아니라 프로그램이 붙인 자료다."""
@@ -506,9 +599,13 @@ class JarvisMixin:
         now = datetime.now()
         others = [x for x in self.state.meetings() if x.get("id") != mid][:8]  # type: ignore[attr-defined]
         perf = self._perf_brief()
+        voice_ok, voice = self._voice_state()
+        voice_line = (f"정함: {voice}" if voice_ok else
+                      "아직 안 정함 — 영상 제작이 목소리 단계 앞에서 기다려요. 대표님이 원하는 목소리를 말하면 voice 로 정한다")
         return (
             "[지금 상황 — 대표님 말이 아니라 프로그램이 붙인 자료예요]\n"
-            f"오늘: {now:%Y-%m-%d %H:%M} ({'월화수목금토일'[now.weekday()]}요일)\n{brain.channel_brief()}\n\n"
+            f"오늘: {now:%Y-%m-%d %H:%M} ({'월화수목금토일'[now.weekday()]}요일)\n{brain.channel_brief()}\n"
+            f"[목소리] {voice_line}\n\n"
             f"[지금 방향서({status}) — 화면에는 안 보인다]\n"
             + (M.direction_text(direction.get("body"), prof.get("direction_labels")) or "(비어 있음)")
             + f"\n\n[업로드 계획 — 화면 오른쪽]\n{self._calendar_text()}"
@@ -669,8 +766,13 @@ class JarvisMixin:
                     pid = self._video_of(a)
                     self.resume_video(pid)
                     out.append(f"▶ '{self._title(pid)}' 제작을 이어서 해요")
+                    note = self._voice_wait_note(pid, acts)
+                    if note:
+                        out.append(note)
                 elif do == "use_file":
                     out.append(self._use_file(mid, a, last_files))
+                elif do == "voice":
+                    out.append(self._voice_pick(str(a.get("want") or a.get("text") or "").strip(), job))
                 elif do == "picture":
                     text = " ".join(str(a.get("text") or "").split())
                     if text:
@@ -682,7 +784,59 @@ class JarvisMixin:
                 out.append(f"⚠ {e}")
         if produce:
             out += self._produce(mid, produce, job)
+            if not self._voice_state()[0] and not any(str(a.get("do")) == "voice" for a in acts):
+                out.append(VOICE_WAIT)
         return [x for x in out if x]
+
+    def _voice_wait_note(self, pid: str, acts: list[dict[str, Any]]) -> str:
+        """이어서 만들라고 했는데 목소리를 안 골라서 목소리 단계 앞에서 멈출 영상이면 알린다(0.7.2)."""
+        if self._voice_state()[0] or any(str(a.get("do")) == "voice" for a in acts):
+            return ""
+        p = self.state.project(pid) or {}  # type: ignore[attr-defined]
+        if not p or current_stage(p) not in ("plan", "script", "voice"):
+            return ""
+        return VOICE_WAIT
+
+    def _voice_pick(self, want: str, job: Job | None = None) -> str:
+        """회의방에서 '밝은 여자 목소리로 해' → 일레븐랩스 한국어 목소리(대표님이 담아 둔 목소리 포함) 가운데 가장 맞는 것으로 정한다.
+        정하면 목소리 단계 앞에서 기다리던 영상이 이어서 만들어진다(0.7.2)."""
+        if not self.auto_allowed():  # type: ignore[attr-defined]
+            raise StudioError("이 묶음은 설정 화면에서 목소리를 정해요.")
+        if not want:
+            raise StudioError("어떤 목소리로 할지 말씀해 주세요(예: 밝은 20대 여자 목소리).")
+        if job is not None:
+            job.step(note="목소리를 고르는 중이에요")
+        lib = self.voice_library("elevenlabs")  # type: ignore[attr-defined]
+        if not lib.get("has_key"):
+            raise StudioError(str(lib.get("note") or "일레븐랩스 키가 없어서 목소리를 정하지 못했어요."))
+        cands = [dict(x, mine=True) for x in lib.get("mine") or []][:30] + list(lib.get("items") or [])[:30]
+        if not cands:
+            raise StudioError("고를 수 있는 목소리를 찾지 못했어요. 묶음 설정의 목소리 오디션에서 골라 주세요.")
+        rows = [f"{c['id']} · {c.get('name', '')} · {'내가 담아 둔 목소리' if c.get('mine') else '공유 목소리'} · "
+                f"{c.get('gender', '')} · {c.get('age', '')} · {c.get('accent', '')} · {c.get('use_case', '')} · "
+                f"{str(c.get('desc') or '')[:120]}" for c in cands]
+        direction = M.direction_text((self.state.direction() or {}).get("body"))  # type: ignore[attr-defined]
+        app = self.app(job) if job is not None else self.app()  # type: ignore[attr-defined]
+        pick = app.brain.ask_json(
+            "너는 유튜브 채널 목소리 감독이다. 대표님이 바라는 목소리에 가장 맞는 목소리 하나를 목록에서 고른다. 한국어를 자연스럽게 "
+            "읽는 목소리를 고르고, 성별·나이·말투가 바람과 다르면 고르지 않는다. 대표님이 담아 둔 목소리(복제 목소리 포함)가 바람에 맞으면 "
+            "그것을 먼저 고른다. id 는 목록의 id 그대로, why 는 해요체 한 문장.",
+            f"[대표님이 바라는 목소리]\n{want}\n\n[채널 방향]\n{direction[:1500]}\n\n[목소리 목록: id · 이름 · 종류 · 성별 · 나이 · 억양 · 쓰임 · 설명]\n"
+            + "\n".join(rows), VOICE_PICK_SCHEMA, effort="low")
+        cand = next((c for c in cands if c["id"] == str(pick.get("id") or "").strip()), None)
+        if cand is None:
+            raise StudioError("바라시는 목소리와 맞는 것을 고르지 못했어요. 묶음 설정의 목소리 오디션에서 들어 보고 골라 주세요.")
+        try:
+            res = self.voice_use(cand)  # type: ignore[attr-defined]
+        except StudioError:
+            raise
+        except Exception as e:
+            raise StudioError(f"목소리를 정하지 못했어요({str(e)[:120]})") from e
+        self._cache.pop("auto", None)  # type: ignore[attr-defined]
+        self.wake()  # type: ignore[attr-defined]
+        why = str(pick.get("why") or "").strip().rstrip(".。 ")
+        return (f"🎙 목소리를 '{res.get('label') or cand.get('name', '')}'(으)로 정했어요" + (f" — {why}" if why else "")
+                + ". 목소리 단계 앞에서 기다리던 영상은 이어서 만들어요(들어 보고 바꾸려면 묶음 설정 › 목소리 오디션)")
 
     def _last_files(self, mid: str) -> list[dict[str, Any]]:
         for m in reversed((self.state.meeting(mid) or {}).get("messages") or []):  # type: ignore[attr-defined]
@@ -725,9 +879,20 @@ class JarvisMixin:
 
     def _use_file(self, mid: str, a: dict[str, Any], last: list[dict[str, Any]]) -> str:
         pid = self._video_of(a)
-        name = str(a.get("file") or (last[0]["file"] if last else ""))
+        name = str(a.get("file") or (last[0]["file"] if last else "")).strip().strip("='\"` ").replace("\\", "/")
+        if name and not name.startswith(CHAT_SUB + "/"):
+            name = f"{CHAT_SUB}/{name.rsplit('/', 1)[-1]}"
         src = self.paths.output / mid / name  # type: ignore[attr-defined]
-        if not re.fullmatch(rf"{CHAT_SUB}/[0-9A-Za-z_\-]+\.(jpg|png|webp)", name) or not src.is_file():
+        if FC.is_video(name):                    # 0.7.2: 붙인 영상을 장면에(몇 초부터)
+            if not FC.REL_RE.fullmatch(name) or not src.is_file():
+                raise StudioError("넣을 영상을 찾지 못했어요. 영상을 다시 붙여 주세요.")
+            self._copy_files(mid, pid, [{"file": name}])
+            try:
+                start = float(a.get("start") or 0)
+            except (TypeError, ValueError):
+                start = 0.0
+            return self._put_scene_footage(pid, int(a.get("scene") or 1) - 1, name, start)
+        if not re.fullmatch(rf"{CHAT_SUB}/[0-9A-Za-z_\-]+\.(jpg|jpeg|png|webp)", name) or not src.is_file():
             raise StudioError("넣을 사진을 찾지 못했어요. 사진을 다시 붙여 주세요.")
         if a.get("thumb") or str(a.get("scene")) == "0":
             self._put_thumb(pid, src)
@@ -735,6 +900,35 @@ class JarvisMixin:
         scene = int(a.get("scene") or 1) - 1
         self._put_scene_picture(pid, scene, src)
         return f"🖼 '{self._title(pid)}' {scene + 1}번 장면에 넣었어요. 바뀐 장면만 다시 만들어요"
+
+    def _put_scene_footage(self, pid: str, scene: int, rel: str, start: float, render: bool = True) -> str:
+        """0.7.2 붙인 영상을 장면 하나에 넣는다(몇 초부터). 영상이 이미 있으면 바뀐 장면만 다시 만든다."""
+        p = self.state.project(pid) or {}  # type: ignore[attr-defined]
+        if P.uploaded(p):
+            raise StudioError("이미 올린 영상이에요.")
+        if not p.get("direction"):
+            raise StudioError("아직 장면(연출안)이 없어서 지금은 넣을 수 없어요. 붙여 두신 영상은 목소리·장면 단계에서 "
+                              "말과 맞는 장면에 알아서 들어가요.")
+        n = len(p["direction"].get("scenes") or [])
+        if not 0 <= scene < n:
+            raise StudioError(f"장면 번호가 맞지 않아요(1~{n}번).")
+        work = self.paths.output / pid  # type: ignore[attr-defined]
+        try:
+            d = FC.put(work, p["direction"], scene, rel, start, Path(self.paths.fonts))  # type: ignore[attr-defined]
+        except (OSError, RuntimeError, ValueError) as e:
+            raise StudioError(f"영상을 넣지 못했어요({str(e)[:120]})") from e
+
+        def fn(q: dict[str, Any]) -> None:
+            q["direction"] = d
+            self._mark_changed(q)  # type: ignore[attr-defined]
+        self.state.update_project(pid, fn)  # type: ignore[attr-defined]
+        if render:
+            j = self._visual_job(pid, "붙인 영상을 장면에 넣기", [scene], draw=False)  # type: ignore[attr-defined]
+            if p.get("video"):
+                self._after(j.id, lambda: self.rerender(pid))  # type: ignore[attr-defined]
+        sc = d["scenes"][scene]
+        return (f"🎞 '{self._title(pid)}' {scene + 1}번 장면에 영상을 {FC.clock(float(sc.get('clip_start') or 0))}부터 넣었어요"
+                + (". 바뀐 장면만 다시 만들어요" if p.get("video") else ""))
 
     def _put_thumb(self, pid: str, src: Path) -> None:
         from PIL import Image
@@ -773,7 +967,9 @@ class JarvisMixin:
             self._mark_changed(q)  # type: ignore[attr-defined]
         self.state.update_project(pid, fn)  # type: ignore[attr-defined]
         if render:
-            self._visual_job(pid, "붙인 사진을 장면에 넣기", [scene], draw=False)  # type: ignore[attr-defined]
+            j = self._visual_job(pid, "붙인 사진을 장면에 넣기", [scene], draw=False)  # type: ignore[attr-defined]
+            if p.get("video"):           # 0.7.2 보완: '바뀐 장면만 다시 만들어요'라고 하고 미리 보기만 바꾸던 것을 실제로 다시 만든다
+                self._after(j.id, lambda: self.rerender(pid))  # type: ignore[attr-defined]
 
     def _produce(self, mid: str, items: list[dict[str, Any]], job: Job) -> list[str]:
         """회의방에서 '제작 들어가자' 한 편만 영상 카드로 만들고 자동 제작에 넣는다."""
@@ -1030,9 +1226,15 @@ class JarvisMixin:
                 break
         if cand and not cand.startswith(CHAT_SUB + "/"):
             cand = f"{CHAT_SUB}/{cand.rsplit('/', 1)[-1]}"
-        ok = re.fullmatch(rf"{CHAT_SUB}/[0-9A-Za-z_\-]+\.(jpg|jpeg|png|webp)", cand or "")
+        ok = re.fullmatch(rf"{CHAT_SUB}/[0-9A-Za-z_\-]+\.(jpg|jpeg|png|webp|mp4|mov|m4v|webm)", cand or "", re.I)
         if ok and (self.paths.output / pid / cand).is_file():  # type: ignore[attr-defined]
             return cand
+        if cand and FC.is_video(cand):                  # 0.7.2: 영상 장면의 영상(foot/…)이나 들어 있는 영상 이름으로 적었으면
+            for sc in (p.get("direction") or {}).get("scenes") or []:
+                src = str(sc.get("clip_src") or "")
+                if src and Path(src).name in (Path(cand).name, Path(str(sc.get("clip") or "")).name) \
+                        and (self.paths.output / pid / src).is_file():  # type: ignore[attr-defined]
+                    return src
         imgs = [str(x.get("file")) for x in sent if x.get("kind") == "image"]
         if not raw.strip() and imgs:                    # 이름을 비워 두면 가장 최근에 붙인 사진
             return imgs[0]
@@ -1049,6 +1251,9 @@ class JarvisMixin:
             ds = (d.get("scenes") or [{}] * (i + 1))[i] if i < len(d.get("scenes") or []) else {}
             what = ("사진·그림" if ds.get("visual") == "image" and ds.get("motion") in (None, "", "none")
                     else f"틀 {ds.get('motion') or '-'}") if ds else "아직 연출 전"
+            if FC.footage_scene(ds):                    # 0.7.2 대표님 영상 장면
+                what = (f"대표님 영상 {ds.get('clip_src') or ds.get('clip')} {FC.clock(float(ds.get('clip_start') or 0))}부터"
+                        + (" (대표님이 넣음)" if FC.owner_scene(ds) else ""))
             lines.append(f"{i + 1}. [말] {s.get('say', '')}\n   [화면 글자] {s.get('show', '')}\n   [연출] {what}"
                          + (f" · 큰 글자 '{ds.get('title', '')}'" if ds.get("title") else "")
                          + (f" · 항목 {ds.get('items')}" if ds.get("items") else "")
@@ -1113,7 +1318,19 @@ class JarvisMixin:
                 continue
             src = self.paths.output / pid / name  # type: ignore[attr-defined]
             k = int(f.get("scene") or 0)
-            if k == 0:
+            if FC.is_video(name):                       # 0.7.2: 붙인 영상을 장면에(몇 초부터)
+                try:
+                    start = float(f.get("start") or 0)
+                except (TypeError, ValueError):
+                    start = 0.0
+                try:
+                    self._put_scene_footage(pid, k - 1, name, start, render=False)
+                except StudioError as e:
+                    done.append(f"⚠ {e}")
+                    continue
+                scene_ch.append(k - 1)
+                done.append(f"✓ 붙인 영상을 {k}번 장면에 {FC.clock(start)}부터 넣었어요")
+            elif k == 0:
                 self._put_thumb(pid, src)
                 done.append("✓ 붙인 사진을 썸네일로 넣었어요")
             elif p.get("direction") and 0 < k <= len(p["direction"].get("scenes") or []):
@@ -1187,12 +1404,53 @@ class JarvisMixin:
 
 
 def _probe_seconds(path: Path) -> float:
+    """영상 길이(초). 0.7.2: ffprobe 대신 프로그램에 들어 있는 ffmpeg 로 잰다(대표님 PC 에는 ffprobe 가 없다)."""
     try:
-        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-                             capture_output=True, text=True, timeout=30, **media.no_window())
-        return float((out.stdout or "0").strip() or 0)
+        return float(qa.probe(path).get("duration") or 0)
     except Exception:
         return 0.0
+
+
+def _clock(sec: Any) -> str:
+    try:
+        s = int(round(float(sec)))
+    except (TypeError, ValueError):
+        return "0:00"
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def video_meta(target: Path) -> dict[str, Any]:
+    """붙인 영상의 길이·크기와 처음부터 끝까지 고루 뽑은 장면 6장(0.7.2).
+    한 번 만든 것은 옆 파일(<이름>.info.json)에 남겨 다시 쓴다(영상 파일이 바뀌면 다시 만든다)."""
+    side = target.with_name(target.stem + ".info.json")
+    st = target.stat()
+    sig = f"{st.st_size}:{int(st.st_mtime)}:2"
+    old = read_json(side)
+    if (isinstance(old, dict) and old.get("sig") == sig
+            and all((target.parent / Path(str(x)).name).is_file() for x in old.get("frames") or [])):
+        return old
+    info = qa.probe(target)
+    secs = float(info.get("duration") or 0)
+    frames: list[str] = []
+    times: list[float] = []
+    for k, frac in enumerate(VID_FRAMES if secs > 0 else VID_FRAMES[:1]):
+        out = target.with_name(f"{target.stem}_f{k + 1}.jpg")
+        t = round(secs * frac, 2) if secs > 0 else 0.0
+        try:
+            media.run_ffmpeg(["-ss", f"{t:.2f}", "-i", str(target), "-frames:v", "1",
+                              "-vf", "scale='min(1280,iw)':-2", "-q:v", "4", str(out)])
+            if out.exists():
+                frames.append(f"{CHAT_SUB}/{out.name}")
+                times.append(round(t, 1))
+        except Exception:
+            pass
+    meta = {"sig": sig, "seconds": round(secs, 1), "frames": frames, "times": times,
+            "w": int(info.get("width") or 0), "h": int(info.get("height") or 0)}
+    try:
+        write_json(side, meta)
+    except OSError:
+        pass
+    return meta
 
 
 def _norm_title(text: Any) -> str:

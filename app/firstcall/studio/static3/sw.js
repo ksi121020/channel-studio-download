@@ -1,6 +1,6 @@
 /* 채널 스튜디오 0.5.2 · 홈 화면에 앱처럼 설치되게 하는 작은 서비스 워커.
    화면 파일만 잠깐 저장해 두고, 일 데이터(/api)는 언제나 PC에서 새로 받아요. */
-const CACHE = 'studio-0.7.1';
+const CACHE = 'studio-0.7.2';
 const SHELL = ['/', '/s3/app.css', '/s3/app.js', '/s3/live.js', '/s3/chat.js', '/s3/meet.js', '/s3/conn.js', '/s3/work.js', '/s3/edit.js', '/s3/stage.js', '/s3/upload.js', '/s3/thumb.js', '/s3/setup.js', '/s3/icon-192.png', '/s3/icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => null).then(() => self.skipWaiting()));

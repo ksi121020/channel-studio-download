@@ -327,6 +327,7 @@ function tileRow(c) {
     const im = byScene.get(i);
     const sc = (c.scenes || [])[i];
     if (im) return h('span', {class: latest && latest.file === im.file ? 'on' : ''}, h('img', {alt: '', src: fileOf(c.bid, c.id, im.file, im.t)}));
+    if (sc && sc.visual === 'footage') return h('span', {class: 'mo ft', title: '대표님 영상 장면'});
     if (sc && sc.visual && sc.visual !== 'image') return h('span', {class: 'mo', title: '모션그래픽 장면'});
     return h('span', {class: 'empty'});
   }));

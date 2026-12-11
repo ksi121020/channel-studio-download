@@ -589,7 +589,16 @@ TPL.footage = (root, d, t0, t1, S) => {
   const fr = h('div', 'a card', null, `left:${x}px; top:${y}px; width:${W}px; height:${H}px; overflow:hidden; padding:0`);
   const v = document.createElement('video');
   v.src = d.src; v.muted = true; v.preload = 'auto'; v.playsInline = true;
-  v.setAttribute('style', 'position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:#0b0d12');
+  // 0.7.2 대표님 영상: 틀과 비율이 많이 다르면(세로 쇼츠에 가로 영상) 잘리지 않게 통째로, 뒤에는 같은 영상을 흐리게
+  const contain = d.fit === 'contain';
+  v.setAttribute('style', `position:absolute; inset:0; width:100%; height:100%; object-fit:${contain ? 'contain' : 'cover'}; background:${contain ? 'transparent' : '#0b0d12'}`);
+  if (contain) {
+    const b = document.createElement('video');
+    b.src = d.src; b.muted = true; b.preload = 'auto'; b.playsInline = true;
+    b.setAttribute('style', 'position:absolute; inset:-6%; width:112%; height:112%; object-fit:cover; filter:blur(24px) brightness(.5)');
+    fr.append(b);
+    VIDS.push({ v: b, t0, t1, off: d.offset || 0 });
+  }
   const shade = h('div', null, null, 'position:absolute; inset:0; background:linear-gradient(180deg, rgba(0,0,0,0) 55%, rgba(5,8,16,.55))');
   fr.append(v, shade); root.appendChild(fr);
   pop(fr, t0 + .05, .9, .94);

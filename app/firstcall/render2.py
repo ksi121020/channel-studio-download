@@ -72,9 +72,13 @@ def norm_scene(plan: dict[str, Any] | None, scene: dict[str, Any], script: dict[
     """연출안 한 칸을 안전한 모양으로 다듬는다(모르는 값은 기본값으로)."""
     p = dict(plan or {})
     vis = p.get("visual") if p.get("visual") in VISUALS else "motion"
-    if vis == "footage" and not has_footage:
+    # 0.7.2: 대표님이 찍은 영상(clip: 작업 폴더 안 'foot/….mp4')을 넣은 장면. 없으면 예전처럼 footage 폴더의 현장 영상
+    clip = str(p.get("clip") or "") if vis == "footage" else ""
+    if vis == "footage" and not has_footage and not clip:
         vis = "motion"
     tmpl = p.get("motion") if p.get("motion") in motion.TEMPLATES else "none"
+    if clip:
+        tmpl = "none"                             # 대표님 영상 위에는 틀을 그리지 않는다(사람·동작을 가린다)
     if vis == "motion" and tmpl == "none":
         tmpl = "cta" if scene.get("kind") == "cta" else "keyword"
     title = str(p.get("title") or "").strip()
@@ -94,7 +98,88 @@ def norm_scene(plan: dict[str, Any] | None, scene: dict[str, Any], script: dict[
         "drop": bool(p.get("drop")),
         "start": max(0, int(p.get("start") or 0)),
     }
+    if clip:                                     # 영상 장면에만 붙인다(다른 장면의 조각 열쇠가 바뀌지 않게)
+        try:
+            out["clip_start"] = round(max(0.0, float(p.get("clip_start") or 0)), 2)
+        except (TypeError, ValueError):
+            out["clip_start"] = 0.0
+        out["clip"] = clip
     return out
+
+
+# ---------------------------------------------------------------------- 0.7.2 대표님 영상
+FOOT_GAIN = 0.22          # 대표님 영상의 원래 소리(목소리·배경음악 아래로 작게)
+
+
+def grab_frame(path: Path, t: float, width: int = 0) -> Image.Image | None:
+    """영상에서 t 초의 한 장(RGB). 못 뽑으면 None."""
+    cmd = [media.ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, float(t)):.3f}",
+           "-i", str(path), "-frames:v", "1"]
+    if width:
+        cmd += ["-vf", f"scale={int(width)}:-2"]
+    cmd += ["-f", "image2pipe", "-vcodec", "png", "-"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=60, **media.no_window())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    try:
+        import io
+
+        im = Image.open(io.BytesIO(proc.stdout))
+        im.load()
+        return im.convert("RGB")
+    except Exception:
+        return None
+
+
+def mix_audio(voice: int, fx: int, bgm: int | None, orig: int | None, sfx_volume: float) -> str:
+    """소리 섞기(ffmpeg filter): 목소리(크기 맞춤) + 효과음 + 배경음악(목소리 나올 때 낮춤) + 대표님 영상 원래 소리(0.7.2).
+    입력 번호를 받는다. 대표님 영상 소리가 없으면 예전과 똑같은 글이 나온다."""
+    af = f"[{voice}:a]aresample=44100,loudnorm=I=-15:TP=-1.5:LRA=11,aresample=44100,aformat=channel_layouts=stereo"
+    af += ",asplit=2[voice][vsc];" if bgm is not None else "[voice];"
+    af += f"[{fx}:a]aresample=44100,aformat=channel_layouts=stereo,volume={sfx_volume:.2f}[fx];"
+    mix = ["[voice]", "[fx]"]
+    if bgm is not None:
+        af += (f"[{bgm}:a]aresample=44100,aformat=channel_layouts=stereo[bg0];"
+               "[bg0][vsc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=350[bgd];")
+        mix.append("[bgd]")
+    if orig is not None:
+        af += f"[{orig}:a]aresample=44100,aformat=channel_layouts=stereo[og];"
+        mix.append("[og]")
+    return af + "".join(mix) + f"amix=inputs={len(mix)}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]"
+
+
+def footage_sound(parts: list[tuple[float, float, Path, float]], total: float,
+                  gain: float = FOOT_GAIN) -> np.ndarray | None:
+    """영상 장면마다 대표님 영상의 원래 소리를 그 자리에 작게 깐다. parts: (장면 시작 초, 길이, 영상, 영상 몇 초부터)."""
+    if not parts or total <= 0:
+        return None
+    n = int(total * sfx.SR)
+    out = np.zeros((n, 2), dtype=np.float32)
+    got = False
+    for t0, dur, clip, start in parts:
+        cmd = [media.ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, start):.3f}",
+               "-t", f"{max(0.05, dur):.3f}", "-i", str(clip), "-vn", "-f", "f32le", "-ac", "2", "-ar", str(sfx.SR), "-"]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=120, **media.no_window())
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode != 0 or len(proc.stdout) < 8:
+            continue
+        x = np.frombuffer(proc.stdout[: len(proc.stdout) // 8 * 8], dtype="<f4").reshape(-1, 2).copy()
+        fade = min(len(x) // 4, int(0.06 * sfx.SR))
+        if fade > 0:                              # 장면이 바뀔 때 '딱' 소리가 나지 않게
+            ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)[:, None]
+            x[:fade] *= ramp
+            x[-fade:] *= ramp[::-1]
+        i = int(max(0.0, t0) * sfx.SR)
+        j = min(n, i + len(x))
+        if j > i:
+            out[i:j] += x[: j - i]
+            got = True
+    return np.clip(out * gain, -1, 1) if got else None
 
 
 # ---------------------------------------------------------------------- 바탕
@@ -141,6 +226,16 @@ class _Plain:
 
     def at(self, k: int) -> Image.Image:
         return self.blank.copy()
+
+
+class _Still:
+    """0.7.2 영상 장면의 미리 보기(장면 그림 모음·썸네일): 영상 한 장을 영상과 같은 배치로."""
+
+    def __init__(self, img: Image.Image):
+        self.img = img.convert("RGBA")
+
+    def at(self, k: int) -> Image.Image:
+        return self.img.copy()
 
 
 class _KenBurns:
@@ -199,7 +294,7 @@ class _KenBurns:
 # ---------------------------------------------------------------------- 장면 하나
 class _Scene:
     def __init__(self, r: "Renderer2", script: dict[str, Any], plan: dict[str, Any], idx: int, n: int,
-                 evs: list[dict[str, Any]], work: Path):
+                 evs: list[dict[str, Any]], work: Path, still: bool = False):
         self.r, self.idx, self.n = r, idx, max(1, n)
         W, H = r.W, r.H
         self.dur = self.n / r.fps
@@ -207,6 +302,9 @@ class _Scene:
         vis, tmpl = plan["visual"], plan["motion"]
         img_path = work / plan["image"] if plan.get("image") else None
         self.footage: Path | None = None
+        self.foot_user = False                    # 0.7.2 대표님이 찍은 영상 장면(어둡게 누르지 않고, 원래 소리를 작게 남긴다)
+        self.foot_start = 0.0
+        self.foot_fit = "cover"
         if vis == "image" and img_path is not None and img_path.exists():
             try:
                 pic = Image.open(img_path)
@@ -216,7 +314,26 @@ class _Scene:
                 vis = "motion"
         elif vis == "image":
             vis = "motion"                        # 그림을 못 그렸으면 같은 글자로 모션그래픽
-        if vis == "footage":
+        if vis == "footage" and plan.get("clip"):
+            clip = work / plan["clip"]
+            pic = None
+            if clip.exists():
+                self.foot_user = True
+                self.foot_start = float(plan.get("clip_start") or 0)
+                self.foot_fit = r.foot_fit(clip)
+                if still:                         # 미리 보기는 영상 한 장을 영상과 같은 배치로
+                    pic = r.foot_frame(clip, self.foot_start + min(0.6, self.dur / 2))
+                    if pic is not None:
+                        self.bg = _Still(pic)
+                else:
+                    self.footage = clip
+                    self.bg = _Plain(W, H)
+            if self.footage is None and pic is None:
+                vis = "motion"                    # 영상 파일이 없어졌으면 같은 글자로 모션그래픽
+                self.foot_user = False
+                if tmpl == "none":
+                    tmpl = "keyword"
+        elif vis == "footage":
             self.footage = r.pick_footage(f"{idx}:{plan.get('title', '')}")
             if self.footage is None:
                 vis = "motion"
@@ -234,6 +351,15 @@ class _Scene:
                     pic.load()
                     self.bg = _BlurDrift(pic, r.look, self.n)
                     dark_bg = True
+                except Exception:
+                    self.bg = None
+            elif plan.get("_bdclip"):                   # 0.7.2 대표님 영상만 있는 영상: 가까운 영상 장면을 흐리게 깐다
+                try:
+                    rel, t = plan["_bdclip"]
+                    raw = r.foot_raw(work / str(rel), float(t)) if (work / str(rel)).exists() else None
+                    if raw is not None:
+                        self.bg = _BlurDrift(raw, r.look, self.n)
+                        dark_bg = True
                 except Exception:
                     self.bg = None
             if self.bg is None:
@@ -356,7 +482,49 @@ class Renderer2(Renderer):
             self.cap_cx, self.cap_cy, self.cap_w, self.cap_size = self.W // 2, self.H - 150, 1500, 58
             self.cap_top = None
         self._shade: Image.Image | None = None
+        self._foot_size: dict[str, tuple[int, int]] = {}             # 0.7.2 대표님 영상 크기·뽑은 장면(한 번만)
+        self._foot_raw: dict[tuple[str, float], Image.Image | None] = {}
         del s
+
+    # ------------------------------------------------------------------ 0.7.2 대표님 영상
+    def foot_fit(self, clip: Path) -> str:
+        """영상 배치: 화면과 비율이 비슷하면 꽉 채우고(cover), 많이 다르면(세로 쇼츠에 가로 영상) 잘리지 않게 가운데(contain)."""
+        key = str(clip)
+        if key not in self._foot_size:
+            try:
+                from . import qa
+
+                info = qa.probe(Path(clip))
+                self._foot_size[key] = (int(info.get("width") or 0), int(info.get("height") or 0))
+            except Exception:
+                self._foot_size[key] = (0, 0)
+        w, h = self._foot_size[key]
+        if not w or not h:
+            return "cover"
+        return "contain" if abs(math.log((w / h) / (self.W / self.H))) > 0.3 else "cover"
+
+    def foot_raw(self, clip: Path, t: float) -> Image.Image | None:
+        key = (str(clip), round(float(t), 2))
+        if key not in self._foot_raw:
+            self._foot_raw[key] = grab_frame(Path(clip), t, 1920)
+        im = self._foot_raw[key]
+        return im.copy() if im is not None else None
+
+    def foot_frame(self, clip: Path, t: float) -> Image.Image | None:
+        """영상 장면 한 장을 실제 영상과 같은 배치로(미리 보기·썸네일). ffmpeg 배치(_encode)와 맞춘다."""
+        src = self.foot_raw(clip, t)
+        if src is None:
+            return None
+        W, H = self.W, self.H
+        if self.foot_fit(clip) == "contain":
+            bw, bh = max(8, W // 4), max(8, H // 4)
+            back = ImageOps.fit(src, (bw, bh), Image.BILINEAR).filter(ImageFilter.GaussianBlur(4))
+            back = ImageEnhance.Color(ImageEnhance.Brightness(back.resize((W, H), Image.BILINEAR)).enhance(0.72)).enhance(0.85)
+            scale = min(W / src.width, H / src.height)
+            fw, fh = max(2, int(round(src.width * scale))), max(2, int(round(src.height * scale)))
+            back.paste(src.resize((fw, fh), Image.LANCZOS), ((W - fw) // 2, (H - fh) // 2))
+            return back.convert("RGBA")
+        return ImageOps.fit(src, (W, H), Image.LANCZOS).convert("RGBA")
 
     # ------------------------------------------------------------------ 부품
     def channel_card(self) -> dict[str, Any]:
@@ -676,6 +844,15 @@ class Renderer2(Renderer):
                 if p.get("visual") == "motion":
                     before = [j for j in pics if j < i]
                     p["_backdrop"] = out[before[-1] if before else pics[0]]["image"]
+        else:
+            # 0.7.2: 사진은 없고 대표님 영상만 있으면 가까운 영상 장면 한 장을 흐리게 깐다(모션그래픽이 따로 놀지 않게)
+            foots = [i for i, p in enumerate(out) if p.get("visual") == "footage" and p.get("clip")]
+            if foots:
+                for i, p in enumerate(out):
+                    if p.get("visual") == "motion":
+                        before = [j for j in foots if j < i]
+                        j = before[-1] if before else foots[0]
+                        p["_bdclip"] = [out[j]["clip"], round(float(out[j].get("clip_start") or 0) + 0.6, 2)]
         return out
 
     def seg_key(self, script: dict[str, Any], plan: dict[str, Any], i: int, evs: list[dict[str, Any]], n: int,
@@ -695,6 +872,10 @@ class Renderer2(Renderer):
             "channel": self.channel_card() if plan.get("motion") == "cta" else {},
             "footage": bool(plan.get("visual") == "footage"),
         }
+        if plan.get("clip"):                      # 0.7.2 대표님 영상(파일이 바뀌면 다시 만든다). 다른 장면 열쇠는 그대로
+            blob["clip"] = file_sig(work / plan["clip"])
+        if plan.get("_bdclip"):
+            blob["bdclip"] = file_sig(work / str(plan["_bdclip"][0]))
         return hashlib.sha1(json.dumps(blob, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
     # ------------------------------------------------------------------ 미리 보기(연출안)
@@ -715,7 +896,7 @@ class Renderer2(Renderer):
             f = textfit.font(str(self.look.fonts.caption), self.cap_size)
             first = textfit.chunk_caption(script["scenes"][i].get("say", ""), f, self.cap_w - 40, 2)[:1]
             evs = [{"text": first[0] if first else "", "k0": 0}]
-        sc = _Scene(self, script, plan, i, n, evs, work)
+        sc = _Scene(self, script, plan, i, n, evs, work, still=True)
         k = min(n - 1, int((sc.settle + 0.1) * self.fps) + 4)
         return sc.frame(k).convert("RGB")
 
@@ -752,6 +933,7 @@ class Renderer2(Renderer):
         made, reused = [], []
         cues: list[tuple[float, str]] = []
         drops: list[float] = []
+        foot_audio: list[tuple[float, float, Path, float]] = []      # 0.7.2 대표님 영상의 원래 소리(작게)
         done_frames = 0
         live = work / "live.jpg"
         last_live = [0.0]
@@ -763,6 +945,8 @@ class Renderer2(Renderer):
             seg = seg_dir / f"s{i:02d}_{seg_key[:12]}.mp4"
             scene = _Scene(self, script, plan, i, n, sevs, work)
             t0 = k0 / self.fps
+            if scene.foot_user and scene.footage is not None:
+                foot_audio.append((t0, n / self.fps, scene.footage, scene.foot_start))
             if plan.get("sfx") and plan["sfx"] != "none":
                 cues.append((t0 if i else 0.02, plan["sfx"]))
             cues += [(t0 + a, b) for a, b in scene.cues if a < n / self.fps]
@@ -791,7 +975,9 @@ class Renderer2(Renderer):
                         say((base + k) / n_total * 0.85, f"{i + 1}번 장면을 만드는 중이에요({k * 100 // n}%)")
                     yield img
 
-            self._encode(frames(), n, seg, scene.footage, foot_offset=(i * 3.7) % 20)
+            self._encode(frames(), n, seg, scene.footage,
+                         foot_offset=scene.foot_start if scene.foot_user else (i * 3.7) % 20,
+                         user=scene.foot_user, fit=scene.foot_fit)
             made.append(i)
             files.append(seg)
             done_frames += n
@@ -805,7 +991,8 @@ class Renderer2(Renderer):
                     pass
         say(0.88, "조각을 이어 붙이고 소리를 넣는 중이에요")
         mood = str((direction or {}).get("music") or "calm")
-        music_info = self._assemble(files, total, n_total, voice_wav, cues, drops, mood, key, out_mp4)
+        music_info = self._assemble(files, total, n_total, voice_wav, cues, drops, mood, key, out_mp4,
+                                    foot_audio=foot_audio)
         sheet = out_mp4.with_name(out_mp4.stem + "_장면.png")
         self.sheet(script, plans, work, spans, total, sheet)
         try:
@@ -819,14 +1006,30 @@ class Renderer2(Renderer):
                                  and (work / p["image"]).exists()),
                 "shape": self.shape}
 
-    def _encode(self, frames: Any, n: int, out: Path, footage: Path | None = None, foot_offset: float = 0.0) -> None:
+    def _encode(self, frames: Any, n: int, out: Path, footage: Path | None = None, foot_offset: float = 0.0,
+                user: bool = False, fit: str = "cover") -> None:
         W, H, fps = self.W, self.H, self.fps
         tmp = out.with_name(out.stem + ".part.mp4")
         cmd = [media.ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y"]
         if footage is not None:
             cmd += ["-stream_loop", "-1", "-ss", f"{foot_offset:.2f}", "-i", str(footage)]
         cmd += ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-framerate", str(fps), "-i", "pipe:0"]
-        if footage is not None:
+        if footage is not None and user and fit == "contain":
+            # 0.7.2 대표님 영상(세로 쇼츠에 가로 영상): 잘리지 않게 가운데 크게, 위아래는 같은 영상을 흐리고 어둡게
+            bw, bh = max(8, W // 8 * 2), max(8, H // 8 * 2)
+            vf = (f"[0:v]fps={fps},setsar=1,split=2[fa][fb];"
+                  f"[fa]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=6:2,"
+                  f"scale={W}:{H},eq=brightness=-0.16:saturation=0.85[bg];"
+                  f"[fb]scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[fg];"
+                  f"[bg][fg]overlay=(W-w)/2:(H-h)/2[base];"
+                  f"[base][1:v]overlay=0:0:format=auto:shortest=1,format=yuv420p[v]")
+            cmd += ["-filter_complex", vf, "-map", "[v]"]
+        elif footage is not None and user:
+            # 0.7.2 대표님 영상(비율이 비슷하면): 꽉 채우고 어둡게 누르지 않는다(위아래 그늘은 그림 쪽에서 깐다)
+            vf = (f"[0:v]fps={fps},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[base];"
+                  f"[base][1:v]overlay=0:0:format=auto:shortest=1,format=yuv420p[v]")
+            cmd += ["-filter_complex", vf, "-map", "[v]"]
+        elif footage is not None:
             vf = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,"
                   f"eq=saturation=0.8,drawbox=x=0:y=0:w=iw:h=ih:color=black@0.4:t=fill,fps={fps}[bg];"
                   f"[bg][1:v]overlay=0:0:format=auto:shortest=1,format=yuv420p[v]")
@@ -857,7 +1060,7 @@ class Renderer2(Renderer):
 
     def _assemble(self, files: list[Path], total: float, n_frames: int, voice_wav: Path,
                   cues: list[tuple[float, str]], drops: list[float], mood: str, key: str,
-                  out_mp4: Path) -> dict[str, Any]:
+                  out_mp4: Path, foot_audio: list[tuple[float, float, Path, float]] | None = None) -> dict[str, Any]:
         fps = self.fps
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
@@ -871,12 +1074,16 @@ class Renderer2(Renderer):
             if self.music_on:
                 bed, music_info = sfx.music_bed(total, mood, key, self.bgm_dir, drops, self.music_db)
                 bgm_wav = sfx.write_stereo(tdp / "bgm.wav", bed)
+            orig = footage_sound(foot_audio or [], total)
+            orig_wav = sfx.write_stereo(tdp / "orig.wav", orig) if orig is not None else None
             cmd = [media.ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y",
                    "-f", "concat", "-safe", "0", "-i", str(lst),
                    "-loop", "1", "-framerate", str(fps), "-i", str(chrome),
                    "-i", str(voice_wav), "-i", str(fx)]
             if bgm_wav:
                 cmd += ["-i", str(bgm_wav)]
+            if orig_wav:
+                cmd += ["-i", str(orig_wav)]
             T = max(0.5, n_frames / fps)
             vf = f"[0:v]setsar=1,fps={fps}[base];[1:v]format=rgba[ch];[base][ch]overlay=0:0:shortest=1"
             if self.shape == "short":
@@ -888,16 +1095,7 @@ class Renderer2(Renderer):
                        f"[m][slotf]overlay={BX}:{BY}[v2];[v2]format=yuv420p[v]")
             else:
                 vf += ",format=yuv420p[v]"
-            af = "[2:a]aresample=44100,loudnorm=I=-15:TP=-1.5:LRA=11,aresample=44100,aformat=channel_layouts=stereo"
-            af += ",asplit=2[voice][vsc];" if bgm_wav else "[voice];"
-            af += f"[3:a]aresample=44100,aformat=channel_layouts=stereo,volume={self.sfx_volume:.2f}[fx];"
-            if bgm_wav:
-                af += ("[4:a]aresample=44100,aformat=channel_layouts=stereo[bg0];"
-                       "[bg0][vsc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=350[bgd];"
-                       "[voice][fx][bgd]amix=inputs=3:duration=first:dropout_transition=0:normalize=0,"
-                       "alimiter=limit=0.95[a]")
-            else:
-                af += "[voice][fx]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]"
+            af = mix_audio(2, 3, 4 if bgm_wav else None, (5 if bgm_wav else 4) if orig_wav else None, self.sfx_volume)
             cmd += ["-filter_complex", f"{vf};{af}", "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}",
                     "-c:v", "libx264", "-preset", self.preset, "-crf", str(self.crf), "-r", str(fps),
                     "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "44100",

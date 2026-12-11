@@ -116,6 +116,38 @@ def script_schema(shape: str = "short") -> dict[str, Any]:
 NO_SOURCES = "확인이 필요한 주제인데 근거 자료가 없어요."   # 0.6.3 보완부터 막지 않는다(아래 validate 참고)
 
 
+def tidy(script: dict[str, Any], today: str = "") -> dict[str, Any]:
+    """기계적으로 고칠 수 있는 형식 문제는 막지 않고 고친다(0.7.2, 2026-12-11 쭉쭉언니).
+
+    회의에서 확정한 대본을 옮기다가 '6번 장면이 없는 근거 자료를 가리켜요'로 세 번 다 실패해서 제작이 멈췄다.
+    대표님 방침(2026-12-08): 근거 자료 때문에 막지 않는다. 그래서
+    - 주소가 http(s)가 아닌 근거 자료는 빼고, 장면이 가리키는 번호를 맞춘다. 없는 자료를 가리키면 표시만 뗀다(-1).
+    - 화면 글자의 강조 표시(*)가 짝이 안 맞으면 표시만 뗀다(글자는 그대로).
+    - 기준일 모양이 틀리면 오늘 날짜로.
+    말(say)과 화면 글자 내용은 바꾸지 않는다. 고친 같은 대본(dict)을 돌려준다."""
+    srcs = script.get("sources") if isinstance(script.get("sources"), list) else []
+    keep: list[Any] = []
+    remap: dict[int, int] = {}
+    for i, s in enumerate(srcs):
+        if isinstance(s, dict) and str(s.get("url", "")).startswith(("http://", "https://")):
+            remap[i] = len(keep)
+            keep.append(s)
+    script["sources"] = keep
+    for sc in script.get("scenes") or []:
+        if not isinstance(sc, dict):
+            continue
+        src = sc.get("source", -1)
+        sc["source"] = remap.get(src, -1) if isinstance(src, int) and not isinstance(src, bool) and src >= 0 else -1
+        show = sc.get("show")
+        if isinstance(show, str) and show.count("*") % 2:
+            sc["show"] = show.replace("*", "")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(script.get("as_of") or "")):
+        from datetime import date
+
+        script["as_of"] = today or date.today().isoformat()
+    return script
+
+
 def validate(script: dict[str, Any], shape: str = "short") -> list[str]:
     """형식 문제 목록. 빈 목록이면 통과."""
     problems: list[str] = []
@@ -141,7 +173,7 @@ def validate(script: dict[str, Any], shape: str = "short") -> list[str]:
         if not sc.get("say", "").strip():
             problems.append(f"{i + 1}번 장면 내레이션이 비어 있어요.")
         src = sc.get("source", -1)
-        if src is not None and src >= n_sources:
+        if src is not None and (not isinstance(src, int) or src >= n_sources):
             problems.append(f"{i + 1}번 장면이 없는 근거 자료를 가리켜요.")
         if (sc.get("show", "").count("*") % 2) != 0:
             problems.append(f"{i + 1}번 장면 강조 표시(*)가 짝이 안 맞아요.")

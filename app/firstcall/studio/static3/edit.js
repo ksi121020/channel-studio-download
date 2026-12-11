@@ -313,7 +313,7 @@ function edTl(p) {
     const vids = spans.map(([a, z], i) => {
       const el = h('button', {type: 'button', class: 'clip k-scene' + (S.card.scene === i ? ' sel' : '') + (((d.changed || []).includes(i)) ? ' chg' : ''), style: pos(a, z), onclick: () => seekScene(p, i)},
         (b.files || [])[i] ? h('img', {alt: '', loading: 'lazy', src: fileUrl(p.id, b.files[i], b.at)}) : null,
-        h('span', null, `S${i + 1}` + ((((d.scenes || [])[i] || {}).visual === 'image') ? '' : ' · ' + (TEMPLATE_KO[((d.scenes || [])[i] || {}).motion] || '모션'))));
+        h('span', null, `S${i + 1}` + (isFoot((d.scenes || [])[i]) ? ' · 내 영상' : (((d.scenes || [])[i] || {}).visual === 'image') ? '' : ' · ' + (TEMPLATE_KO[((d.scenes || [])[i] || {}).motion] || '모션'))));
       R.edClips.push(el); return el;
     });
     const wv = h('canvas', {class: 'wave', width: '1200', height: '40', 'aria-hidden': 'true'});

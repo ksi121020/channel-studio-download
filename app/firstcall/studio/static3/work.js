@@ -9,6 +9,14 @@ const SFX_KO = {whoosh: '휙', pop: '뿅', ding: '띵', boom: '쿵', tick: '딸�
 const MOOD_KO = {bright: '밝고 경쾌', calm: '잔잔', tense: '긴장', warm: '따뜻', dramatic: '반전·웅장'};
 const ST_KO = {idle: '대기', running: '만드는 중', ready: '확인 기다림', approved: '좋아요', failed: '멈춤'};
 const STAGE_TITLE = {plan: '기획(자료 조사)', script: '대본', voice: '장면·목소리(연출안)', edit: '자동 편집(영상·썸네일)', check: '마무리 검사', schedule: '올리기'};
+// 0.7.2 장면 종류 이름: 대표님이 찍은 영상 장면은 '내 영상 0:12'
+function clipClock(t) { const s = Math.max(0, Math.round(Number(t) || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
+function isFoot(s) { return !!(s && s.visual === 'footage' && s.clip); }
+function sceneWhat(s, short) {
+  if (isFoot(s)) return short ? '내 영상' : `내 영상 ${clipClock(s.clip_start)}`;
+  if (s && s.visual === 'image') return s.image ? '그림' : '그림(못 그림)';
+  return TEMPLATE_KO[(s || {}).motion] || (s || {}).motion || '모션그래픽';
+}
 const HIDDEN = ['card', 'stage', 'research', 'perf'];
 S.card = {id: '', bid: '', data: null, rev: -1, scene: null, open: {}, ticks: {}, thumb: null, preview: null};
 
@@ -324,7 +332,7 @@ function storyboard(p) {
     h('div', {class: 'tiles ' + (p.shape === 'long' ? 'wide' : '')}, d.scenes.map((sc, i) => h('button', {type: 'button', class: 'tile ' + (S.card.scene === i ? 'sel' : '') + ((d.changed || []).includes(i) ? ' chg' : ''),
       onclick: () => { S.card.scene = S.card.scene === i ? null : i; paint(); setTimeout(() => { const el = document.getElementById('sced'); if (el) el.scrollIntoView({behavior: 'smooth'}); }, 50); }},
       (b.files || [])[i] ? h('img', {alt: `${i + 1}번 장면 미리 보기`, loading: 'lazy', src: fileUrl(p.id, b.files[i], b.at)}) : h('div', {class: 'ph'}, '미리 보기 없음'),
-      h('div', {class: 'tcap'}, h('b', null, i + 1), h('span', null, sc.visual === 'image' ? (sc.image ? '그림' : '그림(못 그림)') : TEMPLATE_KO[sc.motion] || sc.motion),
+      h('div', {class: 'tcap'}, h('b', null, i + 1), h('span', null, sceneWhat(sc)),
         spans[i] ? h('span', {class: 'mono muted'}, `${(spans[i][1] - spans[i][0]).toFixed(1)}초`) : null)))));
 }
 function saveLine(p, i, text) {        // 자막(말) 고치기: 그 장면만 목소리·화면을 새로 만들고 영상까지 다시 만든다
@@ -341,7 +349,9 @@ function sceneEditor(p) {
   if (!sc) return null;
   const sline = ((p.script || {}).scenes || [])[i] || {};
   const sel = (opts, val, label) => h('select', {class: 'in', 'aria-label': label}, Object.entries(opts).map(([k, v]) => h('option', {value: k, selected: k === val}, v)));
-  const vis = sel({image: '그림(제미니)', motion: '모션그래픽'}, sc.visual, '화면 종류');
+  // 0.7.2: 대표님 영상이 들어 있던 장면은 '내 영상'으로 고를 수 있고, 몇 초부터 틀지 고칠 수 있다
+  const vis = sel(Object.assign({image: '그림(제미니)', motion: '모션그래픽'}, sc.clip ? {footage: '내 영상'} : {}), sc.visual, '화면 종류');
+  const cs = sc.clip ? h('input', {class: 'in', type: 'number', min: '0', step: '0.5', value: String(sc.clip_start || 0), style: 'width:90px', 'aria-label': '영상 시작(초)'}) : null;
   const mo = sel(TEMPLATE_KO, sc.motion, '모션그래픽 틀');
   const title = h('input', {class: 'in', value: sc.title || '', style: 'width:100%', 'aria-label': '화면 큰 글자'});
   const items = h('textarea', {class: 'in', rows: '3', style: 'width:100%;height:auto;padding:8px', 'aria-label': '항목(줄마다 하나)'}, (sc.items || []).join('\n'));
@@ -362,6 +372,9 @@ function sceneEditor(p) {
             h('button', {type: 'button', class: 'btn pri sm', disabled: !!cardJob(p.id), onclick: () => saveLine(p, i, say.value)}, '자막 고치기'),
             h('span', {class: 'muted'}, '고친 줄만 목소리를 새로 읽고, 이 장면 화면도 새 말에 맞게 다시 짜서 영상까지 다시 만들어요'))),
         h('span', null, '화면 종류'), h('span', {class: 'row'}, vis, mo),
+        cs ? h('span', null, '내 영상') : null,
+        cs ? h('span', {class: 'row small'}, cs, h('span', {class: 'muted'}, `초부터 · ${(sc.clip_src || sc.clip || '').split('/').pop()}`
+          + (sc.clip_len ? ` (${clipClock(sc.clip_len)})` : '') + (sc.clip_why ? ` · ${sc.clip_why}` : ''))) : null,
         h('span', null, '큰 글자'), title,
         h('span', null, '항목'), items,
         h('span', null, '숫자·번호'), num,
@@ -369,9 +382,9 @@ function sceneEditor(p) {
         h('span', null, '움직임·소리'), h('span', {class: 'row'}, cam, fx, h('label', {class: 'row small'}, drop, '반전: 음악 잠깐 멈춤')))),
     h('p', {class: 'muted small'}, '화면 글자는 대본에 있는 말만 써요. 그림 설명은 영어가 가장 잘 그려져요(한국어도 돼요).'),
     h('div', {class: 'row'},
-      h('button', {type: 'button', class: 'btn pri', disabled: !!cardJob(p.id), onclick: () => act(() => POST(`/api/projects/${p.id}/scene`, {i, changes: {
+      h('button', {type: 'button', class: 'btn pri', disabled: !!cardJob(p.id), onclick: () => act(() => POST(`/api/projects/${p.id}/scene`, {i, changes: Object.assign({
         visual: vis.value, motion: mo.value, title: title.value, items: items.value.split('\n'), number: num.value, image_prompt: prompt.value,
-        camera: cam.value, sfx: fx.value, drop: drop.checked}}), '바꿨어요. 미리 보기를 새로 만드는 중이에요')}, '이 장면 저장'),
+        camera: cam.value, sfx: fx.value, drop: drop.checked}, cs ? {clip_start: Number(cs.value) || 0} : {})}), '바꿨어요. 미리 보기를 새로 만드는 중이에요')}, '이 장면 저장'),
       h('button', {type: 'button', class: 'btn', disabled: !!cardJob(p.id), onclick: () => act(() => POST(`/api/projects/${p.id}/scene/redraw`, {i, prompt: prompt.value}), '그림을 다시 그리는 중이에요')}, '그림 다시 그리기')));
 }
 BLOCK.edit = (p, st) => {
@@ -386,6 +399,7 @@ BLOCK.edit = (p, st) => {
     h('div', {class: 'row small'}, h('span', {class: 'tag'}, `${Math.round(v.seconds)}초`), h('span', {class: 'tag'}, SHAPE_KO[v.shape] || ''),
       h('a', {class: 'btn sm', href: fileUrl(p.id, v.file, v.at || p.stages.edit.at), download: `${(p.script || {}).title || p.title}.mp4`}, '영상 내려받기 (MP4)'),
       v.music && v.music.title ? h('span', {class: 'tag'}, `음악: ${v.music.title}`) : null, v.ai_images ? h('span', {class: 'tag'}, `AI 그림 ${v.ai_images}장`) : null,
+      v.foot_scenes ? h('span', {class: 'tag'}, `내 영상 ${v.foot_scenes}장면`) : null,
       (v.reused || []).length ? h('span', {class: 'muted'}, `다시 만들 때 바뀐 장면 ${(v.made || []).length}개만 새로 만들었어요`) : null,
       (v.problems || []).length ? h('span', {class: 'tag bad'}, v.problems.join(' · ')) : null),
     timeline(p), storyboard(p), fixNote('말·화면·목소리·썸네일을 고치려면'),
@@ -401,8 +415,8 @@ function timeline(p) {
   return h('div', {class: 'tl', 'aria-label': '장면 시간표'}, spans.map((s, i) => {
     const end = i + 1 < spans.length ? spans[i + 1][0] : total;
     const sc = (d.scenes || [])[i] || {};
-    return h('button', {type: 'button', class: 'seg ' + (sc.visual === 'image' ? 'img' : 'mo') + (S.card.scene === i ? ' sel' : ''), style: `flex:${Math.max(0.5, end - starts[i]).toFixed(2)}`,
-      title: `${i + 1}번 · ${(end - starts[i]).toFixed(1)}초`, onclick: () => { S.card.scene = i; paint(); }}, String(i + 1));
+    return h('button', {type: 'button', class: 'seg ' + (isFoot(sc) ? 'ft' : sc.visual === 'image' ? 'img' : 'mo') + (S.card.scene === i ? ' sel' : ''), style: `flex:${Math.max(0.5, end - starts[i]).toFixed(2)}`,
+      title: `${i + 1}번 · ${(end - starts[i]).toFixed(1)}초 · ${sceneWhat(sc)}`, onclick: () => { S.card.scene = i; paint(); }}, String(i + 1));
   }));
 }
 function thumbBox(p) {

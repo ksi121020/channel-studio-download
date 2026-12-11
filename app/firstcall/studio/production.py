@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import compliance, media, qa, render2, youtube
+from . import footclip as FC
 from . import visual as V
 from .. import script as S
 from ..scheduler import next_slot
@@ -178,6 +179,7 @@ def adopt(app: Any, state: StudioState, pid: str, job: Any, research: dict[str, 
         sc = app.brain.adopt_script(p["title"], p["format"], cards, notes, research, fb, previous, shape=V.shape_of(p))
         if sc.get("format") not in FORMATS:
             sc["format"] = p["format"]
+        S.tidy(sc)          # 0.7.2: 없는 근거 자료 번호·짝 안 맞는 강조 표시 같은 것은 고쳐서 넘어간다(멈추지 않는다)
         # 0.6.3 보완(2026-12-08): 대표님이 확정한 대본은 '근거 자료 없음'으로 멈추지 않는다. 현장 경험 이야기라 붙일
         # 자료가 없을 때가 많고(3편·쇼츠가 세 번 다 이걸로 멈췄다), 영상 점검의 '근거 자료' 칸이 참고로 다시 알린다
         problems = [x for x in S.validate(sc, V.shape_of(p)) if x != S.NO_SOURCES] + verbatim_problems(sc, cards)
@@ -225,6 +227,7 @@ def script(app: Any, state: StudioState, pid: str, job: Any, mode: str = "write"
                                         **({"shape": "long"} if V.shape_of(p) == "long" else {}))
             if sc.get("format") not in FORMATS:
                 sc["format"] = p["format"]
+            S.tidy(sc)      # 0.7.2: 기계적으로 고칠 수 있는 형식 문제는 고쳐서 넘어간다
             problems = S.validate(sc, V.shape_of(p))
             sim = S.max_similarity(S.narration(sc), others)
             if sim > limit:
@@ -310,6 +313,7 @@ def save_script(state: StudioState, cfg: dict[str, Any], pid: str, edited: dict[
                 for key in ("say", "show"):
                     if isinstance((e or {}).get(key), str):
                         old[key] = e[key].strip()
+        S.tidy(new)
         problems = S.validate(new, V.shape_of(p))
         if problems:
             raise StudioError("고친 대본에 문제가 있어요: " + " ".join(problems))
@@ -376,6 +380,7 @@ def edit_lines(state: StudioState, cfg: dict[str, Any], pid: str, lines: list[di
         for i in set(said) | set(forced):
             if i not in shown:                   # 예전 화면 글자는 새 말과 맞지 않는다: 새 말의 첫 마디로 바꾸고 연출 감독이 다시 짠다
                 new["scenes"][i]["show"] = V.short_title(new["scenes"][i].get("say", ""), S.SHOW_MAX)
+        S.tidy(new)
         problems = S.validate(new, V.shape_of(p))
         if problems:
             raise StudioError("고친 대본에 문제가 있어요: " + " ".join(problems))
@@ -519,6 +524,11 @@ def voice(app: Any, state: StudioState, pid: str, job: Any, scene: int | None = 
     job.step(0.72, "장면마다 무엇을 보여 줄지(연출안) 짜는 중이에요")
     d = V.ensure_direction(app, p)
     reused = V.reuse_long_pictures(app, state, p, d, work)      # 롱폼에서 뽑은 쇼츠: 롱폼에 넣은 캡처를 그대로
+    # 0.7.2: 대표님이 찍은 영상(이 카드·확정한 회의에 붙인 영상)이 있으면 말과 맞는 장면에 넣는다(그 장면은 그림을 안 그린다).
+    #        이미 영상까지 만든 예전 카드는 목소리만 다시 만들 때 장면이 갑자기 바뀌지 않게 건드리지 않는다
+    foot_note = ""
+    if FC.should_apply(p, d, replanned=d is not p.get("direction")):
+        foot_note = FC.apply(app, p, d, work, spans, total, V.script_sig(sc), lambda t: job.step(note=t))
     errs = V.draw_images(app, work, d, shape, lambda t: job.step(note=t))
     job.step(0.92, "연출안 미리 보기를 만드는 중이에요")
     rend = V.renderer(app, shape)
@@ -534,7 +544,11 @@ def voice(app: Any, state: StudioState, pid: str, job: Any, scene: int | None = 
         board = rend.board(sc, rend.plans(sc, d), work, spans, total)
         note += note_web
     n_img = sum(1 for x in d["scenes"] if x.get("visual") == "image" and x.get("image"))
-    note += f" · 연출안: 그림 {n_img}장, 모션그래픽 {len(d['scenes']) - n_img}장면"
+    n_foot = sum(1 for x in d["scenes"] if FC.footage_scene(x))
+    note += (f" · 연출안: 그림 {n_img}장" + (f", 대표님 영상 {n_foot}장면" if n_foot else "")
+             + f", 모션그래픽 {len(d['scenes']) - n_img - n_foot}장면")
+    if foot_note:
+        note += f" · {foot_note}"
     if reused:
         note += f" · 롱폼에 넣은 그림 {reused}장을 같은 장면에 그대로 썼어요"
     if d.get("note"):
@@ -563,10 +577,16 @@ def edit(app: Any, state: StudioState, pid: str, job: Any, **_: Any) -> None:
     spans = [(float(a), float(b)) for a, b in v["spans"]]
     total = float(v["total"])
     d = p.get("direction")
+    replanned = False
     if not d or d.get("sig") != V.script_sig(p["script"]):      # 0.5.1 앞에 만든 카드나 대본이 바뀐 카드
         job.step(0.03, "연출안을 짜는 중이에요")
         d = V.ensure_direction(app, p, force=True)
         V.reuse_long_pictures(app, state, p, d, work)
+        replanned = True
+    # 0.7.2: 대표님 영상을 넣는다(목소리 단계 뒤에 붙인 영상도). 이미 고른 그대로면 아무것도 안 한다
+    foot_note = ""
+    if FC.should_apply(p, d, replanned):
+        foot_note = FC.apply(app, p, d, work, spans, total, V.script_sig(p["script"]), lambda t: job.step(note=t))
     can_draw = bool(V.gemini_key())
     missing = [i for i, x in enumerate(d["scenes"]) if x.get("visual") == "image" and x.get("image_prompt")
                and not V.inserted_picture(x)                              # 0.6.2: 넣은 그림(캡처)은 다시 그리지 않는다
@@ -635,6 +655,11 @@ def edit(app: Any, state: StudioState, pid: str, job: Any, **_: Any) -> None:
         n_sc, n_al = int(info.get("scenes") or 0), int(info.get("aligned") or 0)
         note += (f" · 웹 모션그래픽 · 자막 말 맞춤 {n_al}/{n_sc}장면" if n_sc else " · 웹 모션그래픽")
     note += web_note
+    n_foot = sum(1 for x in d.get("scenes") or [] if FC.footage_scene(x))
+    if n_foot and engine in ("2", "web"):
+        note += f" · 대표님 영상 {n_foot}장면"
+    if foot_note:
+        note += f" · {foot_note}"
     if errs:
         note += " · 못 그린 그림은 모션그래픽으로: " + "; ".join(errs[:2])
 
@@ -643,6 +668,7 @@ def edit(app: Any, state: StudioState, pid: str, job: Any, **_: Any) -> None:
         p["video"] = {"file": Path(info["path"]).name, "sheet": Path(info["contact_sheet"]).name,
                       "seconds": info["seconds"], "problems": problems,
                       "footage": bool(info.get("footage")), "bgm": bool(info.get("bgm")),
+                      "foot_scenes": n_foot if engine in ("2", "web") else 0,
                       "disclosure": str(getattr(r, "disclosure", "") or ""), "engine": engine, "shape": shape,
                       "music": {k: music.get(k) for k in ("title", "mood", "source", "credit", "made") if k in music},
                       "ai_images": int(info.get("ai_images") or 0), "made": made, "reused": reused,

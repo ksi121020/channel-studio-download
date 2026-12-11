@@ -206,6 +206,16 @@ class WebRenderer(render2.Renderer2):
                 else:
                     data["bgimg"] = img.resolve().as_uri()
                 data["_sig"] = render2.file_sig(img)
+            elif plan.get("visual") == "footage" and plan.get("clip"):
+                clip = work / str(plan["clip"])        # 0.7.2 대표님이 찍은 영상(몇 초부터)
+                if clip.exists():
+                    tpl = "footage"
+                    data["src"] = clip.resolve().as_uri()
+                    data["offset"] = round(float(plan.get("clip_start") or 0), 2)
+                    data["user"] = True
+                    if self.foot_fit(clip) == "contain":
+                        data["fit"] = "contain"
+                    data["_sig"] = render2.file_sig(clip)
             elif plan.get("visual") == "footage":
                 foot = self.pick_footage(f"{i}:{plan.get('title', '')}")
                 if foot is not None:
@@ -337,9 +347,13 @@ class WebRenderer(render2.Renderer2):
         cues: list[tuple[float, str]] = []
         drops: list[float] = []
         todo: list[tuple[int, int, int, Path]] = []
+        foot_audio: list[tuple[float, float, Path, float]] = []      # 0.7.2 대표님 영상의 원래 소리(작게)
         for i, (k0, k1) in enumerate(ranges):
             plan = plans[i]
             t0 = k0 / self.fps
+            if plan.get("visual") == "footage" and plan.get("clip") and (work / str(plan["clip"])).exists():
+                foot_audio.append((t0, (k1 - k0) / self.fps, work / str(plan["clip"]),
+                                   float(plan.get("clip_start") or 0)))
             fx = str(plan.get("sfx") or "none")
             if fx == "ding":                      # 음이 있는 소리는 쓰지 않는다(편집 규칙)
                 fx = "pop"
@@ -390,7 +404,8 @@ class WebRenderer(render2.Renderer2):
                     pass
         say(0.88, "조각을 이어 붙이고 소리를 넣는 중이에요")
         mood = str((direction or {}).get("music") or "calm")
-        music_info = self._assemble_web(files, total, n_total, voice_wav, cues, drops, mood, key, out_mp4)
+        music_info = self._assemble_web(files, total, n_total, voice_wav, cues, drops, mood, key, out_mp4,
+                                        foot_audio=foot_audio)
         sheet = out_mp4.with_name(out_mp4.stem + "_장면.png")
         try:
             self.sheet(script, plans, work, spans, total, sheet, comp=comp)
@@ -404,7 +419,8 @@ class WebRenderer(render2.Renderer2):
                 "chapters": [{"name": c["name"], "t0": round(float(c["t0"]), 2)} for c in comp.get("chapters") or []]}
 
     def _assemble_web(self, files: list[Path], total: float, n_frames: int, voice_wav: Path,
-                      cues: list[tuple[float, str]], drops: list[float], mood: str, key: str, out_mp4: Path) -> dict[str, Any]:
+                      cues: list[tuple[float, str]], drops: list[float], mood: str, key: str, out_mp4: Path,
+                      foot_audio: list[tuple[float, float, Path, float]] | None = None) -> dict[str, Any]:
         fps = self.fps
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
@@ -416,20 +432,17 @@ class WebRenderer(render2.Renderer2):
             if self.music_on:
                 bed, music_info = sfx.music_bed(total, mood, key, self.bgm_dir, drops, self.music_db)
                 bgm_wav = sfx.write_stereo(tdp / "bgm.wav", bed)
+            orig = render2.footage_sound(foot_audio or [], total)
+            orig_wav = sfx.write_stereo(tdp / "orig.wav", orig) if orig is not None else None
             cmd = [media.ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst),
                    "-i", str(voice_wav), "-i", str(fx)]
             if bgm_wav:
                 cmd += ["-i", str(bgm_wav)]
+            if orig_wav:
+                cmd += ["-i", str(orig_wav)]
             vf = f"[0:v]setsar=1,fps={fps},format=yuv420p[v]"
-            af = "[1:a]aresample=44100,loudnorm=I=-15:TP=-1.5:LRA=11,aresample=44100,aformat=channel_layouts=stereo"
-            af += ",asplit=2[voice][vsc];" if bgm_wav else "[voice];"
-            af += f"[2:a]aresample=44100,aformat=channel_layouts=stereo,volume={self.sfx_volume:.2f}[fx];"
-            if bgm_wav:
-                af += ("[3:a]aresample=44100,aformat=channel_layouts=stereo[bg0];"
-                       "[bg0][vsc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=350[bgd];"
-                       "[voice][fx][bgd]amix=inputs=3:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]")
-            else:
-                af += "[voice][fx]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]"
+            af = render2.mix_audio(1, 2, 3 if bgm_wav else None, (4 if bgm_wav else 3) if orig_wav else None,
+                                   self.sfx_volume)
             cmd += ["-filter_complex", f"{vf};{af}", "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}",
                     "-c:v", "libx264", "-preset", self.preset, "-crf", str(self.crf), "-r", str(fps), "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-movflags", "+faststart", str(out_mp4)]

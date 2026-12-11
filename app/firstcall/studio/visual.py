@@ -20,6 +20,7 @@ from .. import director as D
 from .. import gemini as G
 from .. import motion, picfix, qa, render2, thumbs
 from ..config import secret
+from . import footclip as FC
 from .state import StudioError, now_iso
 
 SHAPES = tuple(render2.SHAPES)
@@ -156,7 +157,9 @@ def keep_inserted(old: dict[str, Any], new: dict[str, Any], script: dict[str, An
     said = old.get("said") if isinstance(old.get("said"), list) else None
     n = 0
     for i, x in enumerate(olds):
-        if i >= len(news) or i >= len(scenes) or not inserted_picture(x) or not x.get("image"):
+        # 0.7.2: 대표님이 대화로 넣은 영상 장면도 남긴다(자동으로 넣은 영상은 새 연출안에 맞춰 다시 고른다)
+        mine = (inserted_picture(x) and x.get("image")) or FC.owner_scene(x)
+        if i >= len(news) or i >= len(scenes) or not mine:
             continue
         if said is not None:                      # 그 장면 말이 그대로일 때만(장면이 밀리거나 말을 바꿨으면 남기지 않는다)
             if i >= len(said) or said[i] != _said(scenes[i].get("say", "")):
@@ -188,6 +191,10 @@ def replan_scenes(app: Any, p: dict[str, Any], redo: list[int]) -> dict[str, Any
     nd = plan_direction(app, script, shape, feedback, d, ms_notes)
     for i in redo:
         if i >= len(nd.get("scenes") or []):
+            continue
+        if FC.footage_scene(d["scenes"][i]):      # 0.7.2: 대표님 영상 장면은 영상을 그대로 두고 큰 글자만 새 말에 맞춘다
+            d["scenes"][i]["title"] = str(nd["scenes"][i].get("title") or "") or short_title(
+                script["scenes"][i].get("say", ""), 18 if shape == "short" else 24)
             continue
         new = copy.deepcopy(nd["scenes"][i])
         if not str(new.get("title") or "").strip() and new.get("motion") not in ("compare",):
@@ -549,7 +556,7 @@ def qa_check(path: Path, cfg: dict[str, Any], shape: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------- 장면 고치기
-EDITABLE = ("visual", "motion", "title", "items", "number", "image_prompt", "camera", "sfx", "drop")
+EDITABLE = ("visual", "motion", "title", "items", "number", "image_prompt", "camera", "sfx", "drop", "clip_start")
 
 
 def update_scene(d: dict[str, Any], i: int, changes: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -560,11 +567,24 @@ def update_scene(d: dict[str, Any], i: int, changes: dict[str, Any]) -> tuple[di
         raise StudioError("장면 번호가 맞지 않아요.")
     p = scenes[i]
     before = p.get("image_prompt", "")
+    was_foot = p.get("visual") == "footage"
     for k in EDITABLE:
         if k not in changes:
             continue
         v = changes[k]
-        if k == "visual" and v not in ("image", "motion"):
+        # 0.7.2: 대표님 영상(clip)이 들어 있던 장면은 '내 영상'으로 되돌릴 수 있다. 영상이 없는 장면은 그림·모션그래픽만
+        if k == "visual" and v not in ("image", "motion") and not (v == "footage" and p.get("clip")):
+            continue
+        if k == "clip_start":
+            if not p.get("clip"):
+                continue
+            try:
+                v = round(min(max(0.0, float(v)), max(0.0, float(p.get("clip_len") or 1e9) - 0.3)), 2)
+            except (TypeError, ValueError):
+                continue
+            if v != p.get("clip_start"):
+                p["clip_by"] = FC.BY_OWNER                # 대표님이 고른 구간은 자동 고르기가 바꾸지 않는다
+            p[k] = v
             continue
         if k == "motion" and v not in motion.TEMPLATES and v not in D.WEB_TEMPLATES and v != "none":
             continue
@@ -583,6 +603,13 @@ def update_scene(d: dict[str, Any], i: int, changes: dict[str, Any]) -> tuple[di
         p[k] = v
     if p.get("visual") == "motion" and p.get("motion") == "none":
         p["motion"] = "keyword"
+    if p.get("visual") == "footage" and not was_foot:
+        p["clip_by"] = FC.BY_OWNER                        # 대표님이 다시 '내 영상'으로 고른 장면
+        p["motion"] = "none"
+    pre = p.get("_pre") if isinstance(p.get("_pre"), dict) else {}
+    if (was_foot and p.get("visual") == "image" and not p.get("image") and pre.get("image")
+            and pre.get("image_prompt") == p.get("image_prompt")):
+        p["image"] = pre["image"]                         # 영상을 넣기 전에 그려 둔 그림이 있으면 그대로
     need = p.get("visual") == "image" and bool(p.get("image_prompt")) and (
         p.get("image_prompt") != before or not p.get("image"))
     if need:

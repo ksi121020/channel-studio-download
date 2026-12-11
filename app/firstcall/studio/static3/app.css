@@ -342,6 +342,7 @@ select.in { padding: 0 8px; }
 .lv .tiles5 span { flex: 1; height: 34px; border-radius: 3px; overflow: hidden; background: #000; }
 .lv .tiles5 span img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .lv .tiles5 span.mo { background: #1E2B3A; }
+.lv .tiles5 span.mo.ft { background: #4A3A1E; }
 .lv .tiles5 span.empty { background: transparent; border: 1px dashed var(--dash); padding: 0; }
 .lv .tiles5 span.on { box-shadow: 0 0 0 1px var(--teal); }
 .lv .chips6 { display: flex; flex-wrap: wrap; gap: 4px; font-size: 11px; }
@@ -783,7 +784,7 @@ select.tb.spd { padding: 0 6px; cursor: pointer; }
 .vwrap:not(.wide) video { max-width: 420px; aspect-ratio: 9 / 16; }
 .tl { display: flex; gap: 2px; height: 34px; border-radius: 6px; overflow: hidden; }
 .seg { appearance: none; border: 0; min-width: 18px; color: #fff; font: 600 11px/1 var(--mono); cursor: pointer; }
-.seg.img { background: #2E4A43; } .seg.mo { background: #1E2B3A; } .seg.sel { box-shadow: inset 0 0 0 2px var(--teal-t); }
+.seg.img { background: #2E4A43; } .seg.mo { background: #1E2B3A; } .seg.ft { background: #5A4520; } .seg.sel { box-shadow: inset 0 0 0 2px var(--teal-t); }
 .livebox { border-color: var(--teal-bd); }
 .liveimg { width: 120px; border-radius: 6px; background: #000; }
 .checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }

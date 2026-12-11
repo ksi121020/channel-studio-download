@@ -15,6 +15,7 @@ from typing import Any
 from .. import director as D
 from .. import gemini as G
 from .. import thumbs as T
+from . import footclip as FC
 from . import production as P
 from . import thumbstyle as TS
 from . import visual as V
@@ -210,6 +211,12 @@ class EditRoomMixin:
             if talk:
                 job.step(0.1, "말씀하신 대로 연출안을 고치는 중이에요")
                 nd = V.plan_direction(app, p["script"], shape, talk, d)
+                for i, sc in enumerate(d["scenes"]):    # 0.7.2: 말씀에 없는 장면의 대표님 영상은 그대로 둔다
+                    if (FC.footage_scene(sc) and i < len(nd["scenes"])
+                            and not re.search(rf"(?<!\d){i + 1}\s*번", talk)):
+                        nd["scenes"][i] = copy.deepcopy(sc)
+                if isinstance(d.get("footage"), dict):
+                    nd["footage"] = copy.deepcopy(d["footage"])
                 changed = [i for i, (a, b) in enumerate(zip(d["scenes"], nd["scenes"]))
                            if {k: a.get(k) for k in V.EDITABLE} != {k: b.get(k) for k in V.EDITABLE}]
                 for i in changed:

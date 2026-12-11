@@ -488,7 +488,7 @@ function docVoice(p, c) {
     d && (d.scenes || []).length ? h('div', {class: 'sdsec'}, h('h3', null, `장면 ${d.scenes.length}개${d.style ? ' · ' + d.style : ''}${d.music ? ' · 음악 ' + (MOOD_KO[d.music] || d.music) : ''}`),
       h('div', {class: 'sdtiles' + wide}, d.scenes.map((s, i) => {
         const f = (b.files || [])[i] || s.image || '';
-        const what = s.visual === 'image' ? '그림' : TEMPLATE_KO[s.motion] || s.motion || '모션그래픽';
+        const what = isFoot(s) ? sceneWhat(s) : s.visual === 'image' ? '그림' : TEMPLATE_KO[s.motion] || s.motion || '모션그래픽';
         return h('figure', {class: 'sdt'}, f ? h('img', {alt: `${i + 1}번 장면`, loading: 'lazy', src: fileOf(c.bid, c.id, f, (b.files || [])[i] ? b.at : st.at)})
           : h('div', {class: 'ph'}, s.visual === 'image' ? '그림 아직' : what),
           h('figcaption', null, h('b', null, `${i + 1} `), what, says[i] ? h('span', null, says[i]) : null));
