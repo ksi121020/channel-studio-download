@@ -315,15 +315,30 @@ class Hub:
         a = self.notify.data["alerts"].get(key) or {}
         return "다시 연결됐어요 ✅" if a.get("resolved") else "아직 끊겨 있어요. PC에서 다시 연결이 필요해요."
 
+    # ------------------------------------------------------------------ 0.7.4 미리 알림
+    def check_due(self, now: Any = None) -> dict[str, Any]:
+        """대표님 손이 필요한 편(확정 전·검수 기다림·멈춤)과 틱톡 딸깍 남은 것을 알린다(remind.py)."""
+        from . import remind
+
+        return remind.check(self, now)
+
+    def watch_checks(self) -> None:
+        """10분마다: 연결 점검, 그다음 미리 알림. 하나가 막혀도 다른 하나는 한다."""
+        try:
+            self.check_connections()
+        except Exception as e:
+            self.log.info("연결 점검 오류: %s", e)
+        try:
+            self.check_due()
+        except Exception as e:
+            self.log.info("미리 알림 오류: %s", e)
+
     def start_watch(self, url: str = "") -> None:
         self.notify.studio_url = url
 
         def first() -> None:
-            try:
-                self.check_connections()      # 켜자마자 한 번(기준을 잡는다)
-            except Exception:
-                pass
+            self.watch_checks()               # 켜자마자 한 번(기준을 잡는다)
 
         # 0.6.3: 첫 점검은 메타·제미니에 묻느라 몇 초 걸릴 수 있어서, 화면이 그동안 기다리지 않게 따로 돈다
         threading.Thread(target=first, name="conn-first", daemon=True).start()
-        self.notify.start(checks=self.check_connections)
+        self.notify.start(checks=self.watch_checks)

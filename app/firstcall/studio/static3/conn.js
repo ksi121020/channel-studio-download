@@ -133,6 +133,17 @@ MOUNT.alert = () => {
   add(R.page, R.alHead, h('div', {class: 'algrid'}, h('div', {class: 'alcol'}, R.alList, R.alRules, R.alHist), h('div', {class: 'alcol'}, R.cPeople, R.cTg, R.cPhone)));
   loadConn(); pollNotify();
 };
+/* 0.7.4: 알림마다 처리하는 곳으로 바로 가는 단추(연결 끊김 → 연결 센터 · 확정 전 → 회의실 · 검수·멈춤 → 제작 · 틱톡 → 올리기) */
+function alertGo(a) {
+  const [kind, bid, , what] = String(a.key || '').split(':');
+  const to = kind === 'due' ? (what === 'confirm' ? ['meet', '회의실에서 확정'] : ['stage', '제작 화면에서 처리'])
+    : kind === 'tiktok' ? ['upload', '올리기 화면에서 딸깍'] : ['conn', '연결 센터에서 처리'];
+  return h('button', {type: 'button', class: 'btn sm amb', onclick: () => {
+    if ((kind === 'due' || kind === 'tiktok') && bundleIds().includes(bid)) setScope(bid);
+    if (kind === 'tiktok') S.upFocus = 'tiktok';
+    go(to[0]);
+  }}, to[1]);
+}
 PAINT.alert = () => {
   const f = document.activeElement;
   if (f && R.page.contains(f) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(f.tagName)) return;
@@ -147,7 +158,7 @@ PAINT.alert = () => {
     alerts.length ? alerts.map(a => h('div', {class: 'aitem ' + (a.level || 'warn')},
       h('div', {class: 'tx'}, h('strong', null, a.title), h('span', null, [a.body, a.action].filter(Boolean).join(' · ')),
         h('span', {class: 'm'}, `${md(a.created)} ${hm(a.created)}` + (a.count > 1 ? ` · ${a.count}번째` : '') + (a.phone_sent ? ' · 휴대폰에도 보냄' : ''))),
-      h('div', {class: 'row'}, h('button', {type: 'button', class: 'btn sm amb', onclick: () => go('conn')}, '연결 센터에서 처리'),
+      h('div', {class: 'row'}, alertGo(a),
         h('button', {type: 'button', class: 'btn sm', onclick: () => act(() => POST('/api/notify/ack', {key: a.key}).then(d => { S.notify = d; }), '확인했어요')}, '확인'))))
       : h('p', {class: 'empty'}, '막힌 곳이 없어요 ✅')]);
   if (isMember()) {                     // 초대한 사람: 자기 채널 알림만(PC 전체 설정은 대표님)

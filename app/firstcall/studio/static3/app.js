@@ -4,7 +4,7 @@
    - 시작 화면은 '자동화 지도', 만드는 모습은 '제작 라이브'(live.js), 작업 카드·편집실은 work.js
    - 예전 화면은 /old 에 그대로 있다(기능을 빼지 않았다). */
 'use strict';
-const BUILD = '0.7.3';
+const BUILD = '0.7.4';
 
 /* ---------------------------------------------------------------- 작은 도구 */
 function h(tag, attrs, ...kids) {
@@ -496,7 +496,8 @@ function paintStages() {
         h('span', {class: 'track'}, h('i', {style: `width:${pct(s.prog)};background:${color[s.kind]}`})))))));
 }
 function paintAlert() {
-  const alerts = (S.notify && S.notify.alerts) || [];
+  // 0.7.4: '확인'을 누른 미리 알림(due:·tiktok:)은 위쪽 띠에서 내린다(알림 화면에는 처리할 때까지 남는다)
+  const alerts = ((S.notify && S.notify.alerts) || []).filter(a => !(a.acked && /^(due|tiktok):/.test(a.key)));
   if (!alerts.length || S.tab === 'start') { R.alert.classList.add('hide'); return; }
   const a = alerts[0];
   R.alert.classList.remove('hide');

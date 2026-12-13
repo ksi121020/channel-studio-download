@@ -959,13 +959,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/names":
             fn = HUB_ROUTES[(method, path)]
             return self._json(fn(hub, query, self._body() if method == "POST" else {}))
+        # 0.7.4: 자기 채널 알림 = 연결 끊김(conn) · 올리기 전 미리 알림(due) · 틱톡 딸깍 남은 것(tiktok)
+        mine = lambda key: any(key.startswith(f"{k}:{b}:") for k in ("conn", "due", "tiktok") for b in allowed)  # noqa: E731
         if (method, path) == ("GET", "/api/notify"):
-            alerts = [a for a in hub.notify.public().get("alerts", [])
-                      if any(str(a.get("key", "")).startswith(f"conn:{b}:") for b in allowed)]
+            alerts = [a for a in hub.notify.public().get("alerts", []) if mine(str(a.get("key", "")))]
             return self._json({"alerts": alerts, "telegram": {}, "settings": {}, "hc": {}, "history": [], "member": True})
         if (method, path) == ("POST", "/api/notify/ack"):
             key = str(self._body().get("key") or "")
-            if not any(key.startswith(f"conn:{b}:") for b in allowed):
+            if not mine(key):
                 return self._fail(403, NOT_YOURS)
             hub.notify.ack(key)
             return self._json({"alerts": [], "telegram": {}, "settings": {}, "hc": {}, "history": [], "member": True})

@@ -3512,6 +3512,23 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
             return True
         return ((today or date.today()) - last).days >= gap
 
+    def tiktok_waiting(self) -> list[dict[str, Any]]:
+        """0.7.4 틱톡 딸깍이 남은 영상: '올릴 차례' 알림은 나갔는데 '올렸어요' 기록이 없는 것(먼저 차례가 된 것부터).
+
+        틱톡을 끈 채널, 틱톡 제외를 권한 영상, 보관한 영상은 세지 않는다."""
+        if "tiktok" not in self._share_platforms():
+            return []
+        out = []
+        for p in self.state.projects():
+            if p["stages"]["check"]["state"] != APPROVED:
+                continue
+            sh = p.get("share") or {}
+            told = str((sh.get("told") or {}).get("tiktok") or "")
+            if told and not (sh.get("posts") or {}).get("tiktok") and not SH.tiktok_risky(p):
+                out.append({"id": p["id"], "title": (p.get("script") or {}).get("title") or p["title"], "told": told})
+        out.sort(key=lambda x: (x["told"], x["id"]))
+        return out
+
     def posts(self) -> dict[str, Any]:
         """'올리기'·'성과' 화면: 검수를 마친 영상이 다섯 곳 어디에 올라갔고 어디가 남았는지."""
         settings = self.state.settings()
@@ -3540,8 +3557,11 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
                     tt = VIS.tiktok_cover(work, th)
                 except Exception:
                     tt = ""
+            # 0.7.4: 틱톡 '올릴 차례' 알림이 나갔는데 아직 '올렸어요'를 안 누른 영상(위쪽 '틱톡 딸깍 남은 N편' 단추)
+            tt_wait = ("tiktok" in platforms and bool((sh.get("told") or {}).get("tiktok")) and not posts.get("tiktok")
+                       and not cells["tiktok"]["risky"])
             rows.append({"id": p["id"], "title": (p.get("script") or {}).get("title") or p["title"],
-                         "checked_at": p["stages"]["check"].get("at", ""),
+                         "checked_at": p["stages"]["check"].get("at", ""), "tt_wait": tt_wait,
                          "thumb": th.relative_to(work).as_posix() if th else "", "tt_cover": tt,
                          "video": str((p.get("video") or {}).get("file") or ""), "live": self._live(p),
                          "youtube": {"state": "done" if up.get("youtube_id") else ("skipped" if up.get("skipped") else "wait"),
@@ -3556,6 +3576,7 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
         plats = settings.get("platforms") or {}
         hh, mm = self._post_time()
         return {"youtube_on": yt_on, "rows": rows, "upload": self.state.permission()["upload"], "settings": sset,
+                "tiktok_waiting": sum(1 for r in rows if r["tt_wait"]),
                 "post_time": f"{hh:02d}:{mm:02d}", "post_delay": POST_DELAY_MIN, "post_spacing": POST_SPACING_MIN,
                 "platforms": [{"key": k, "name": PLATFORM_KO[k], "on": k in platforms, "mode": sset.get(k, "manual"),
                                "account": str((plats.get(k) or {}).get("account") or "")} for k in SHARE_PLATFORMS],

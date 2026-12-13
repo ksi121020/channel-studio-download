@@ -403,29 +403,56 @@ class Notifier:
 
     # ------------------------------------------------------------------ 알림
     def raise_alert(self, key: str, title: str, body: str = "", *, level: str = "warn", fix: str = "pc",
-                    action: str = "", buttons: list[list[tuple[str, str]]] | None = None) -> None:
-        """같은 key 는 한 번만 알린다(이미 열려 있으면 내용만 고친다)."""
+                    action: str = "", buttons: list[list[tuple[str, str]]] | None = None, repeat: bool = True) -> None:
+        """같은 key 는 한 번만 알린다(이미 열려 있으면 내용만 고친다).
+
+        repeat=False(0.7.4): 휴대폰에는 한 번만 보낸다(안 풀려도 30분마다 다시 보내지 않는다. 미리 알림용)."""
         level = level if level in LEVELS else "warn"
         with self.lock:
             a = self.data["alerts"].get(key)
             if a and not a.get("resolved"):
-                a.update(title=title, body=body, level=level, fix=fix, action=action)
+                if (a.get("title"), a.get("body"), a.get("level"), a.get("fix"), a.get("action"), a.get("repeat", True)) == \
+                        (title, body, level, fix, action, bool(repeat)):
+                    return                    # 0.7.4: 바뀐 게 없으면 파일을 다시 쓰지 않는다(10분마다 보는 미리 알림)
+                a.update(title=title, body=body, level=level, fix=fix, action=action, repeat=bool(repeat))
             else:
                 self.data["alerts"][key] = {"key": key, "title": title, "body": body, "level": level, "fix": fix,
                                             "action": action, "buttons": buttons or [], "created": self.clock(),
                                             "pc_at": 0, "phone_at": 0, "repeats": 0, "acked": False,
-                                            "resolved": 0, "snooze_until": 0, "count": 1}
+                                            "resolved": 0, "snooze_until": 0, "count": 1, "repeat": bool(repeat)}
                 self._remember(f"알림: {title}")
             self._save()
 
-    def resolve(self, key: str, note: str = "") -> bool:
+    def open_keys(self, prefix: str = "") -> list[str]:
+        """아직 열려 있는(풀리지 않은) 알림 열쇠 가운데 prefix 로 시작하는 것(0.7.4)."""
+        with self.lock:
+            return [k for k, a in self.data["alerts"].items() if k.startswith(prefix) and not a.get("resolved")]
+
+    def forget(self, prefixes: tuple[str, ...], days: float = 7) -> int:
+        """닫힌 지 days 일이 지난 알림 가운데 prefixes 로 시작하는 것을 지운다. 지운 수를 돌려준다.
+
+        0.7.4: 미리 알림은 날마다 새 열쇠(날짜가 들어감)를 써서, 닫힌 것을 두면 알림 파일에 끝없이 쌓인다."""
+        cut = self.clock() - days * 86400
+        with self.lock:
+            old = [k for k, a in self.data["alerts"].items()
+                   if k.startswith(prefixes) and a.get("resolved") and a["resolved"] < cut]
+            for k in old:
+                del self.data["alerts"][k]
+            if old:
+                self._save()
+        return len(old)
+
+    def resolve(self, key: str, note: str = "", quiet: bool = False) -> bool:
+        """알림을 닫는다. 휴대폰으로 보냈던 알림이면 '해결됐어요'를 보낸다.
+
+        quiet=True(0.7.4): 휴대폰에 아무것도 보내지 않고 닫는다(날짜가 지나 필요 없어진 미리 알림 같은 것)."""
         with self.lock:
             a = self.data["alerts"].get(key)
             if not a or a.get("resolved"):
                 return False
             a["resolved"] = self.clock()
-            phone = bool(a.get("phone_at"))
-            self._remember(f"해결: {a['title']}")
+            phone = bool(a.get("phone_at")) and not quiet
+            self._remember(f"{'닫음' if quiet else '해결'}: {a['title']}")
             self._save()
         if phone and self.data["settings"].get("phone"):
             try:
@@ -502,7 +529,8 @@ class Notifier:
             first_due = not a.get("phone_at") and (idle >= s["idle_minutes"] * 60
                                                     or now - a.get("pc_at", now) >= s["ack_minutes"] * 60)
             gap = (s["urgent_repeat_minutes"] if urgent else s["repeat_minutes"]) * 60
-            again_due = bool(a.get("phone_at")) and now - a["phone_at"] >= gap and a.get("repeats", 0) < MAX_REPEATS
+            again_due = (bool(a.get("phone_at")) and now - a["phone_at"] >= gap and a.get("repeats", 0) < MAX_REPEATS
+                         and a.get("repeat", True))
             if quiet and not (urgent and first_due):      # 밤에는 급한 것의 첫 알림만(다시 알림은 아침부터)
                 continue
             if not (first_due or again_due):

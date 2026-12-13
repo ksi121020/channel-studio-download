@@ -79,15 +79,27 @@ PAINT.upload = () => {
   if (S.upSig !== undefined && S.upSig !== sig) { S.upSig = sig; loadUploads(); if (S.upDetail) loadUpDetail(S.upDetail.id); return; }
   S.upSig = sig;
   const up = S.up, rows = upRows();
+  const ttWait = rows.filter(r => r.tt_wait);          // 0.7.4: 틱톡 '올릴 차례'가 됐는데 아직 '올렸어요'를 안 누른 영상
+  if (S.upFocus === 'tiktok') {                          // 알림·위쪽 단추로 왔으면 틱톡 딸깍이 남은 영상부터 연다
+    const cur = upPickRow();
+    if (ttWait.length && !(cur && cur.tt_wait)) S.upPick = S.bundle + ':' + ttWait[0].id;
+    if (!ttWait.length) S.upFocus = '';
+  }
   const row = upPickRow();
   if (row && (!S.upDetail || S.upDetail.bid !== S.bundle || S.upDetail.id !== row.id) && S.upDetailFor !== S.bundle + row.id) {
     S.upDetailFor = S.bundle + row.id; loadUpDetail(row.id);
   }
   const left = rows.filter(r => !upAllDone(r)).length;
-  once(R.upHead, JSON.stringify([S.bundle, rows.length, left, up.upload]), () => [
+  once(R.upHead, JSON.stringify([S.bundle, rows.length, left, up.upload, ttWait.map(r => r.id), row && row.id]), () => [
     h('span', {class: 'nb2', style: 'background:var(--teal);color:#062B27'}, '4'), h('h1', null, '올리기'),
     h('span', {class: 'd'}, `${bname(S.bundle)} · 검사를 마친 영상 ${rows.length}편${left ? ` · 남은 곳 있는 영상 ${left}편` : rows.length ? ' · 모두 올렸어요' : ''}`),
-    h('span', {class: 'r'}, up.upload ? h('span', {class: 'tag ok'}, '올리기 허락 켜짐') : h('span', {class: 'tag bad'}, '올리기 허락 꺼짐 · 회의실 방향 확정 뒤 권한 켜기'))]);
+    h('span', {class: 'r'},
+      ttWait.length ? h('button', {type: 'button', class: 'btn sm amb', title: '틱톡에 올릴 차례가 됐는데 아직 \'올렸어요\'를 안 누른 영상이에요. 누를 때마다 다음 영상의 틱톡 칸을 열어요.',
+        onclick: () => {
+          const i = ttWait.findIndex(r => row && r.id === row.id);
+          S.upPick = S.bundle + ':' + ttWait[(i + 1) % ttWait.length].id; S.upFocus = 'tiktok'; S.upEdit = ''; paint();
+        }}, `♪ 틱톡 딸깍 남은 ${ttWait.length}편 · 다음 것`) : null,
+      up.upload ? h('span', {class: 'tag ok'}, '올리기 허락 켜짐') : h('span', {class: 'tag bad'}, '올리기 허락 꺼짐 · 회의실 방향 확정 뒤 권한 켜기'))]);
   paintUpSet(up);
   once(R.upList, JSON.stringify([rows.map(r => [r.id, r.title, r.youtube, Object.values(r.share).map(x => [x.on, x.state, x.risky]), r.generating, r.thumb, r.go_at]), row && row.id]), () => [
     h('div', {class: 'binhd'}, h('h2', null, '검사를 마친 영상')),
@@ -103,6 +115,11 @@ PAINT.upload = () => {
   const jobs = row ? upJobs(row.id) : [];
   once(R.upView, JSON.stringify([row && row.id, d && (d.data ? d.data.rev : d.error), jobs.map(j => [j.id, j.status, Math.round((j.progress || 0) * 100), j.note]),
     up.blog, up.meta, up.settings, S.upEdit, S.upTab, S.armed]), () => row ? upView(row, d, jobs) : h('div', {class: 'empty', style: 'margin:auto'}, '왼쪽에서 영상을 골라 주세요.'));
+  if (S.upFocus === 'tiktok' && d) {                    // 0.7.4: 틱톡 칸이 보이게 내려 준다(한 번만)
+    const el = R.upView.querySelector('.pcard[data-k="tiktok"]');
+    if (el) el.scrollIntoView({block: 'center', behavior: 'smooth'});
+    S.upFocus = '';
+  }
 };
 function upDot(k, state) {
   const cls = state === 'posted' ? 'ok' : state === 'draft' ? 'teal' : state === 'failed' ? 'bad' : state === 'off' ? 'off' : 'wait';
@@ -201,9 +218,9 @@ function upCard(row, p, si, x, jobs) {
   const ttl = h('div', {class: 'pchd'}, h('span', {class: 'pic ' + k, 'aria-hidden': 'true'}, UP_ICON[k]), h('b', null, UP_NAME[k]),
     x.on ? (k === 'tiktok' && x.risky ? h('span', {class: 'tag bad'}, '틱톡 제외 권장') : stateTag(post, mode, si.live, pubAt, row.go_at)) : h('span', {class: 'tag'}, '꺼짐'),
     x.on && x.has ? h('button', {type: 'button', class: 'btn sm ghost', style: 'margin-left:auto', onclick: () => { S.upEdit = S.upEdit === k ? '' : k; paint(); }}, S.upEdit === k ? '고치기 닫기' : '글 고치기') : null);
-  if (!x.on) return h('article', {class: 'pcard off'}, ttl, h('p', {class: 'small sub'}, `${UP_NAME[k]}은(는) 꺼져 있어요. 위쪽 줄에서 켜면 다음 영상부터 글을 같이 써요.`));
-  if (k === 'tiktok' && x.risky) return h('article', {class: 'pcard'}, ttl, h('div', {class: 'warnbox'}, h('b', null, '이 영상은 틱톡에 올리지 않는 걸 권해요'), h('p', {class: 'small'}, x.risky)));
-  if (!x.has) return h('article', {class: 'pcard'}, ttl, h('p', {class: 'small sub'}, '글이 아직 없어요. 위의 \'올릴 글 만들기\'를 누르거나, 검사가 끝나면 자동으로 써요.'));
+  if (!x.on) return h('article', {class: 'pcard off', 'data-k': k}, ttl, h('p', {class: 'small sub'}, `${UP_NAME[k]}은(는) 꺼져 있어요. 위쪽 줄에서 켜면 다음 영상부터 글을 같이 써요.`));
+  if (k === 'tiktok' && x.risky) return h('article', {class: 'pcard', 'data-k': k}, ttl, h('div', {class: 'warnbox'}, h('b', null, '이 영상은 틱톡에 올리지 않는 걸 권해요'), h('p', {class: 'small'}, x.risky)));
+  if (!x.has) return h('article', {class: 'pcard', 'data-k': k}, ttl, h('p', {class: 'small sub'}, '글이 아직 없어요. 위의 \'올릴 글 만들기\'를 누르거나, 검사가 끝나면 자동으로 써요.'));
   const fin = x.final || {};
   const body = [];
   if (k === 'instagram' && x.teaser) body.push(h('p', {class: 'small sub'}, x.teaser));
@@ -213,7 +230,7 @@ function upCard(row, p, si, x, jobs) {
   else if (k === 'tiktok') body.push(phoneTT(row, x, fin));
   else if (k === 'blog') body.push(blogPreview(row, p, x, fin));
   body.push(upActions(row, p, si, x, jobs));
-  return h('article', {class: 'pcard ' + k}, ttl, body);
+  return h('article', {class: 'pcard ' + k, 'data-k': k}, ttl, body);
 }
 
 function upActions(row, p, si, x, jobs) {
@@ -323,12 +340,13 @@ function phoneIG(row, x, fin) {
     h('div', {class: 'captxt'}, h('div', {class: 'small sub'}, '게시물 글(전체)'), h('pre', null, fin.text || '')));
 }
 function phoneTT(row, x, fin) {
+  const who = String(x.account || '').trim().replace(/^@+/, '') || bname(S.bundle);   // 0.7.4: 연결 센터 '틱톡 계정 이름 메모'가 있으면 그 이름
   return h('div', {class: 'mock'},
     h('div', {class: 'phone tt'},
       h('div', {class: 'scr', style: row.thumb ? `background-image:url('${fileOf(S.bundle, row.id, row.thumb)}')` : ''},
         h('div', {class: 'top'}, h('span', null, '팔로잉'), h('b', null, '추천')),
-        h('div', {class: 'side'}, h('span', {class: 'av'}, bname(S.bundle).slice(0, 1)), h('span', null, '♥', h('small', null, '0')), h('span', null, '💬', h('small', null, '0')), h('span', null, '🔖'), h('span', null, '↗')),
-        h('div', {class: 'bot'}, h('b', null, '@' + bname(S.bundle)), h('p', null, capLines(fin.text, 3).join(' ')), h('span', {class: 'aud'}, `♫ 오리지널 사운드 - ${bname(S.bundle)}`)))),
+        h('div', {class: 'side'}, h('span', {class: 'av'}, who.slice(0, 1)), h('span', null, '♥', h('small', null, '0')), h('span', null, '💬', h('small', null, '0')), h('span', null, '🔖'), h('span', null, '↗')),
+        h('div', {class: 'bot'}, h('b', null, '@' + who), h('p', null, capLines(fin.text, 3).join(' ')), h('span', {class: 'aud'}, `♫ 오리지널 사운드 - ${who}`)))),
     h('div', {class: 'captxt'}, h('div', {class: 'small sub'}, '붙여 넣을 글'), h('pre', null, fin.text || '')));
 }
 function postFB(row, x, fin) {
