@@ -2885,7 +2885,8 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
             caption = more + "\n\n" + caption
         if len(caption) > instagram.CAPTION_MAX:
             raise StudioError(f"글이 {instagram.CAPTION_MAX}자를 넘어요({len(caption)}자). 줄여 주세요.")
-        video = self.paths.output / pid / str((p.get("video") or {}).get("file") or "")
+        # 0.7.6: 쇼츠는 고른 썸네일을 맨 앞에 붙인 판(유튜브에 올린 것과 같은 영상)이 있으면 그것을 올린다
+        video, front = P.upload_file(p, self.paths.output / pid)
         if not video.is_file():
             raise StudioError("영상 파일을 찾지 못했어요. 편집 단계를 다시 만들어 주세요.")
         d = self.state.settings().get("disclosure") or {}
@@ -2912,7 +2913,11 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
                         reel = self._ig_tv_copy(video)
                     offset = None
                     cover = self._ig_cover_image(self.state.project(pid) or p)     # 0.7.1: 방금 만든 썸네일도
-                    if cover is not None:
+                    if front > 0:
+                        # 0.7.6: 영상 맨 앞이 이미 고른 썸네일이라 끝에 또 붙이지 않고, 맨 앞 화면을 커버로
+                        job.step(note="영상 맨 앞 썸네일 화면을 인스타 커버로 써요")
+                        offset = int(front * 500)
+                    elif cover is not None:
                         # 2026-12-09: 인스타 커버가 첫 화면(흐린 배경)으로만 나와서, 고른 썸네일을 끝에 0.8초 붙이고 그 화면을 커버로
                         job.step(note="썸네일을 인스타 커버로 넣는 중이에요")
                         reel, offset = self._ig_with_cover(reel, cover)
@@ -3675,7 +3680,9 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
             rows.append({"id": p["id"], "title": (p.get("script") or {}).get("title") or p["title"],
                          "checked_at": p["stages"]["check"].get("at", ""), "tt_wait": tt_wait,
                          "thumb": th.relative_to(work).as_posix() if th else "", "tt_cover": tt,
-                         "video": str((p.get("video") or {}).get("file") or ""), "live": self._live(p),
+                         # 0.7.6: 틱톡 딸깍도 맨 앞 썸네일판이 있으면 그것을 받는다(없으면 원래 영상)
+                         "video": P.upload_file(p, work)[0].name if (p.get("video") or {}).get("file") else "",
+                         "live": self._live(p),
                          "youtube": {"state": "done" if up.get("youtube_id") else ("skipped" if up.get("skipped") else "wait"),
                                      "publish_at": up.get("publish_at", ""), "url": up.get("url", ""),
                                      "id": up.get("youtube_id", "")},

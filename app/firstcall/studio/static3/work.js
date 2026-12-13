@@ -419,19 +419,31 @@ function timeline(p) {
       title: `${i + 1}번 · ${(end - starts[i]).toFixed(1)}초 · ${sceneWhat(sc)}`, onclick: () => { S.card.scene = i; paint(); }}, String(i + 1));
   }));
 }
-function thumbBox(p) {
+/* pass(0.7.6 검수 칸): {label, off, go(i)} 를 주면 후보마다 '이걸로 통과' 단추를 단다(누르면 그 썸네일로 검수 통과 → 바로 올리기) */
+function thumbBox(p, pass) {
   const th = p.thumbs || {};
   const items = th.items || [];
   if (!items.length) return th.errors && th.errors.length ? h('p', {class: 'muted small'}, th.errors.join(' · ')) : null;
   const chosen = Number.isInteger(th.chosen) ? th.chosen : null;
-  return h('div', null, h('div', {class: 'row small'}, h('b', null, '썸네일'), h('span', {class: 'muted'}, chosen === null ? `추천은 ${th.pick + 1}번이에요${th.pick_why ? ' · ' + th.pick_why : ''}` : `${chosen + 1}번으로 골랐어요`)),
-    h('div', {class: 'thumbs ' + (p.shape === 'long' ? 'wide' : '')}, items.map((it, i) => h('button', {type: 'button', class: 'thumb ' + ((chosen ?? th.pick) === i ? 'sel' : ''),
+  const cell = (it, i) => {
+    const pic = h('button', {type: 'button', class: 'thumb ' + ((chosen ?? th.pick) === i ? 'sel' : ''),
       onclick: () => act(() => POST(`/api/projects/${p.id}/thumb`, {i}).then(d => { S.card.data = d; }), `${i + 1}번 썸네일로 골랐어요`)},
       h('img', {alt: `썸네일 후보 ${i + 1}`, loading: 'lazy', src: fileUrl(p.id, it.file, th.at)}),
       h('div', {class: 'tcap'}, h('b', null, i + 1), i === th.pick ? h('span', {class: 'tag teal'}, '추천') : null, h('span', {class: 'muted small'}, it.src || ''),
-        it.design && typeof TS_NAMES !== 'undefined' ? h('span', {class: 'tdz'}, TS_NAMES[it.design] || '') : null)))),
+        it.design && typeof TS_NAMES !== 'undefined' ? h('span', {class: 'tdz'}, TS_NAMES[it.design] || '') : null));
+    return pass ? h('div', {class: 'thumbc'}, pic,
+      h('button', {type: 'button', class: 'btn sm pri', disabled: !!pass.off, onclick: () => pass.go(i)}, pass.label)) : pic;
+  };
+  return h('div', null, h('div', {class: 'row small'}, h('b', null, '썸네일'), h('span', {class: 'muted'}, chosen === null ? `추천은 ${th.pick + 1}번이에요${th.pick_why ? ' · ' + th.pick_why : ''}` : `${chosen + 1}번으로 골랐어요`)),
+    h('div', {class: 'thumbs ' + (p.shape === 'long' ? 'wide' : '')}, items.map(cell)),
     h('p', {class: 'muted small'}, "썸네일 글자·배경을 바꾸거나 새로 만들려면 '이 영상 고치기'에 말씀하세요(예: 썸네일 글 더 세게). " +
       "고르신 디자인과 고쳐 달라고 하신 말은 이 채널 썸네일 규칙으로 배워요(연결 센터 › 썸네일 디자인)."));
+}
+/* 0.7.6: 쇼츠 맨 앞에 붙일 썸네일 초(채널 설정 · 0 이면 끔). 롱폼은 늘 0 */
+function frontLead(p) {
+  if (p && p.shape === 'long') return 0;
+  const v = (((S.state || {}).settings) || {}).thumb_front;
+  return v === undefined || v === null ? 1 : +v;
 }
 /* 검수(0.5.5): 프로그램이 스스로 보는 항목만. '막힘'(올리면 안 되는 것)만 고쳐야 넘어가고, '참고'는 넘어가는 데 상관없다.
    사람이 체크하는 칸('대표님이 직접 확인할 것')과 '전문가 확인'은 없앴다(자동으로 돌아가야 해서). */
@@ -441,11 +453,22 @@ BLOCK.check = (p, st) => {
     h('div', {class: 'row'}, runBtn(p, 'check', '검사 시작', {pri: true})));
   const blocked = p.checks.filter(c => !c.ok && c.level === 'block');
   const after = ((S.state && S.state.auto) || {}).upload_after_check !== false && ((S.state && S.state.permission) || {}).upload;
+  /* 0.7.6(대표님: "검수단계에서도 영상만 시청하는게 아니라 썸네일도 확인한뒤에 선택되면 검수통과 바로업로드식으로 가자"):
+     썸네일 후보마다 '이걸로 통과' 단추. 누르면 그 썸네일로 검수 통과 → 바로 예약 업로드(쇼츠는 맨 앞에 썸네일을 붙인 영상으로) */
+  const lead = frontLead(p);
+  const pass = i => act(() => POST(`/api/projects/${p.id}/approve`, {stage: 'check', thumb: i}).then(d => { S.card.data = d; }),
+    after ? `${i + 1}번 썸네일로 검수 통과! ${lead ? '맨 앞에 썸네일을 붙여 ' : ''}바로 올리는 중이에요` : `${i + 1}번 썸네일로 검수 통과! 올리기 칸에서 예약 업로드를 눌러 주세요`);
   return h('div', {class: 'bb'},
     h('ul', {class: 'checks'}, p.checks.map(c => h('li', null, checkTag(c), h('b', null, c.name), h('span', {class: 'muted small'}, c.detail)))),
     blocked.length ? h('p', {class: 'small', style: 'color:var(--red2)'}, `막힌 항목(${blocked.map(c => c.name).join(', ')})을 고치면 넘어가요. '참고'는 상관없어요.`)
       : h('p', {class: 'muted small'}, "'참고'는 넘어가는 데 상관없어요. 바로 검수 통과를 누르면 돼요."),
-    thumbBox(p),
+    (p.thumbs || {}).items && p.thumbs.items.length ? h('div', {class: 'thpass'},
+      h('b', null, `영상 보고 → 썸네일 고르기 → 검수 통과 → ${after ? '바로 올리기' : '예약 업로드'}`),
+      h('p', {class: 'muted small'}, '가운데에서 영상을 보고, 아래 썸네일 가운데 하나의 단추를 누르면 그 썸네일로 검수 통과예요. ' +
+        (lead ? `쇼츠는 고른 썸네일을 영상 맨 앞에 ${lead}초 붙여서 올려요(첫 화면 = 썸네일 · 인스타·틱톡도 같은 영상). 유튜브 썸네일로도 같이 올려요.`
+          : p.shape === 'long' ? '롱폼은 고른 썸네일을 유튜브 썸네일로 올려요(영상 앞에는 붙이지 않아요).'
+            : "고른 썸네일을 유튜브 썸네일로 올려요. 영상 맨 앞에 붙이려면 파일 메뉴 › '영상 설정 · 브랜드 키트'의 '쇼츠 맨 앞 썸네일'을 켜 주세요."))) : null,
+    thumbBox(p, {label: after ? '이걸로 통과 · 바로 올리기' : '이걸로 검수 통과', off: !!cardJob(p.id) || st.state !== 'ready' || blocked.length > 0, go: pass}),
     h('div', {class: 'row'}, runBtn(p, 'check', '다시 검사'),
       h('button', {type: 'button', class: 'btn pri', disabled: !!cardJob(p.id) || st.state !== 'ready' || blocked.length > 0, onclick: () => {
         const th = p.thumbs || {};
@@ -456,6 +479,7 @@ BLOCK.check = (p, st) => {
 BLOCK.schedule = (p, st) => {
   const up = p.upload || {};
   const info = (S.state && S.state.launch) || {};
+  const fr = (p.video || {}).front;           // 0.7.6: 맨 앞에 썸네일을 붙여 올린 영상
   if (up.youtube_id || up.skipped) {
     const conn = (S.state && S.state.connections) || {};
     const j = cardJob(p.id);
@@ -471,9 +495,11 @@ BLOCK.schedule = (p, st) => {
       up.youtube_id && !up.gone && conn.youtube_scope === false ? h('p', {class: 'small'}, h('span', {class: 'tag warn'}, '권한'),
         " 유튜브 연결에 '올린 영상 고치기' 권한이 없어요. 연결 화면에서 유튜브 '다시 연결'을 한 번 눌러 주세요.", h('button', {type: 'button', class: 'btn sm ghost', onclick: () => go('conn')}, '연결 화면')) : null,
       up.publish_at && !up.publish_error ? h('p', {class: 'muted small'}, `공개 예약: ${md(up.publish_at)} ${hm(up.publish_at)}${up.launch ? ' (첫 공개 묶음)' : ''}`) : null,
+      fr ? h('p', {class: 'muted small'}, h('span', {class: 'tag teal'}, '맨 앞 썸네일'), ` 고른 썸네일을 영상 맨 앞에 ${fr.lead}초 붙인 영상(${Math.round(fr.seconds || 0)}초)으로 올렸어요. 첫 화면이 썸네일이에요.`) : null,
       up.youtube_id && !up.gone ? h('div', {class: 'row small'},
         h('button', {type: 'button', class: 'btn sm' + (up.thumb_error ? ' pri' : ''), disabled: !!j, onclick: () => fix('thumb', '썸네일을 유튜브에 올리는 중이에요')}, '썸네일 다시 올리기'),
-        h('span', {class: 'muted'}, up.thumb_at ? `${md(up.thumb_at)} ${hm(up.thumb_at)}에 올렸어요 · ` : '', "다른 썸네일로 바꾸려면 '검사'(마무리 검사) 칸에서 고른 뒤 누르세요")) : null,
+        h('span', {class: 'muted'}, up.thumb_at ? `${md(up.thumb_at)} ${hm(up.thumb_at)}에 올렸어요 · ` : '', "다른 썸네일로 바꾸려면 '검사'(마무리 검사) 칸에서 고른 뒤 누르세요",
+          fr ? ' · 이미 올린 영상의 맨 앞 화면은 바뀌지 않아요(유튜브는 올린 영상 파일을 바꿀 수 없어요)' : '')) : null,
       (up.notes || []).map(n => h('p', {class: 'muted small'}, n)),
       h('button', {type: 'button', class: 'btn sm pri', onclick: () => { S.upPick = S.bundle + ':' + p.id; go('upload'); }}, '올리기 화면에서 다섯 곳 보기'));
   }
@@ -553,6 +579,8 @@ function videoSettingsCard() {
       h('span', null, '목소리 빠르기'), h('span', {class: 'row'}, chSpeed(st, save), h('span', {class: 'muted small'}, '새로 만드는 영상의 기본 빠르기. 화면·자막도 같이 빨라져요. 영상마다 편집실 \'빠르기\'에서 바꿀 수 있어요')),
       h('span', null, '검수 통과하면 바로 올리기'), h('span', {class: 'row'}, tog(au.upload_after_check !== false, '', () => act(() => POST('/api/auto', {upload_after_check: !(au.upload_after_check !== false)}), '바꿨어요')),
         h('span', {class: 'muted small'}, '영상·썸네일을 보고 "검수 통과"를 누르면 바로 예약 업로드해요')),
+      h('span', null, '쇼츠 맨 앞 썸네일'), h('span', {class: 'row'}, frontSel(st, save),
+        h('span', {class: 'muted small'}, '검수에서 고른 썸네일을 쇼츠 영상 맨 앞에 붙여서 올려요(첫 화면 = 썸네일 · 인스타·틱톡도 같은 영상). 롱폼은 그대로예요')),
       h('span', null, '첫 공개 묶음'), launchRow(st, save),
       h('span', null, '쇼츠 하루 일정'), shortsRow(st, save),
       h('span', null, '전체 자동'), h('span', {class: 'row'}, tog(!!au.full, '', () => {
@@ -567,6 +595,14 @@ function videoSettingsCard() {
         h('span', {class: 'muted small'}, '실제처럼 보이는 AI 그림을 쓰면 유튜브에 "합성 콘텐츠"로 표시해요')),
       h('span', null, '맨 밑 AI 문구'), h('span', {class: 'row'}, tog(br.ai_mark !== false, '', () => save({brand: {ai_mark: !(br.ai_mark !== false)}})),
         h('span', {class: 'muted small'}, '새로 만드는 영상 맨 밑 가운데에 작게 "AI 영상입니다"를 넣어요(판매원·광고 표시는 위쪽에 그대로)'))));
+}
+
+function frontSel(st, save) {         // 0.7.6: 쇼츠 맨 앞 썸네일(초 · 0 이면 끔)
+  const cur = st.thumb_front === undefined || st.thumb_front === null ? 1 : +st.thumb_front;
+  const sel = h('select', {class: 'in sm', 'aria-label': '쇼츠 맨 앞 썸네일'},
+    [[0, '끔'], [0.5, '0.5초'], [1, '1초'], [1.5, '1.5초'], [2, '2초']].map(([v, t]) => h('option', {value: String(v), selected: Math.abs(cur - v) < 0.01}, t)));
+  sel.addEventListener('change', () => save({thumb_front: +sel.value}, +sel.value ? `쇼츠 맨 앞에 썸네일을 ${sel.value}초 붙여서 올려요` : '쇼츠 맨 앞 썸네일을 껐어요'));
+  return sel;
 }
 
 function chSpeed(st, save) {          // 채널 기본 목소리 빠르기(새 영상)

@@ -150,6 +150,33 @@ def duration(path: Path) -> float:
         return w.getnframes() / float(w.getframerate())
 
 
+def probe(path: Path) -> dict[str, Any]:
+    """0.7.6: 영상의 가로·세로·초당 화면 수·소리 유무·길이(ffmpeg -i 로 읽는다). 못 읽은 값은 0 · False."""
+    import re
+
+    out: dict[str, Any] = {"w": 0, "h": 0, "fps": 0.0, "audio": False, "seconds": 0.0}
+    try:
+        proc = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=60, **no_window())
+        text = proc.stderr or ""
+    except Exception:
+        return out
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+    if m:
+        out["seconds"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    for line in text.splitlines():
+        if "Video:" in line and not out["w"]:
+            size = re.search(r"\b(\d{2,5})x(\d{2,5})\b", line)
+            if size:
+                out["w"], out["h"] = int(size.group(1)), int(size.group(2))
+            fps = re.search(r"(\d+(?:\.\d+)?)\s*fps", line)
+            if fps:
+                out["fps"] = float(fps.group(1))
+        elif "Audio:" in line:
+            out["audio"] = True
+    return out
+
+
 def join_clips(clips: list[Path], gap: float, lead: float, tail: float, dst: Path,
                gaps: list[float] | None = None) -> list[tuple[float, float]]:
     """장면별 음성을 이어 붙이고, 장면별 (시작, 끝) 초를 돌려준다.

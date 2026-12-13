@@ -99,6 +99,10 @@ SHORTS_SLOTS_DEFAULT: dict[str, Any] = {"on": False, "times": ["12:00", "21:00"]
 # 목소리 빠르기(0.5.1): 새로 만드는 영상의 기본값은 1.2배(대표님 요청: 예전보다 0.2배 빠르게). 카드마다 편집실에서 바꾼다
 DEFAULT_VOICE_SPEED = 1.2
 VOICE_SPEED_MIN, VOICE_SPEED_MAX = 0.8, 1.5
+# 0.7.6(2026-12-13 대표님: "검수단계에서 썸네일 선택하기 만들어주고 선택되면 영상젤앞에 썸네일 추가해주고 올릴때 젤 앞화면
+# 썸네일화면이 나오게"): 쇼츠를 올릴 때 고른 썸네일을 영상 맨 앞에 몇 초 붙일지. 0 이면 붙이지 않는다(롱폼은 늘 그대로)
+THUMB_FRONT_CHOICES = (0.0, 0.5, 1.0, 1.5, 2.0)
+THUMB_FRONT_DEFAULT = 1.0
 BRAND_COLORS = ("background", "background2", "accent", "text", "muted", "highlight")
 
 
@@ -111,6 +115,15 @@ def clean_speed(value: Any) -> float | None:
     if x != x or not VOICE_SPEED_MIN <= x <= VOICE_SPEED_MAX:      # x != x: 숫자가 아님(NaN)
         return None
     return round(x, 2)
+
+
+def clean_thumb_front(value: Any) -> float | None:
+    """쇼츠 맨 앞 썸네일 길이(초). 고를 수 있는 값(0·0.5·1·1.5·2)이 아니면 None."""
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return None
+    return next((c for c in THUMB_FRONT_CHOICES if abs(c - x) < 1e-6), None)
 
 
 def default_platforms(template: str = "driver") -> dict[str, dict[str, Any]]:
@@ -356,6 +369,11 @@ def card(project: dict[str, Any]) -> dict[str, Any]:
         # 자동 제작 카드인지, 멈췄으면 그 까닭(작업판과 카드 화면에 보인다)
         "auto": {"on": bool(auto.get("on")), "hold": str(auto.get("hold") or ""), "by": str(auto.get("by") or "")},
         "from_meeting": bool(project.get("meeting_script")),
+        # 0.7.6 영상 목록 정리(날짜·기간·종류별): 만든 때, 뽑아 온 롱폼(롱폼에서 뽑은 쇼츠만), 대표님이 찍은 영상인지
+        "created_at": project.get("created_at", ""),
+        "parent": str((project.get("meeting_script") or {}).get("from_long")
+                      or (project.get("footage") or {}).get("parent") or ""),
+        "own": bool(project.get("footage")),
         "id": project["id"], "title": project["title"], "pillar": project.get("pillar", ""),
         "format": project.get("format", ""), "kind": project.get("kind", ""),
         "shape": project.get("shape") if project.get("shape") in SHAPES else "short",
@@ -415,6 +433,8 @@ class StudioState:
         settings.setdefault("main_shape", "short")       # 롱폼·둘 다는 '영상 설정'에서 채널마다 고른다
         settings.setdefault("brand", {})
         settings["voice_speed"] = clean_speed(settings.get("voice_speed")) or DEFAULT_VOICE_SPEED
+        front = clean_thumb_front(settings.get("thumb_front"))          # 0.7.6: 0(끔)도 고른 값이라 'or' 로 넘기지 않는다
+        settings["thumb_front"] = THUMB_FRONT_DEFAULT if front is None else front
         settings["launch"] = clean_launch(None, settings.get("launch") if isinstance(settings.get("launch"), dict) else None)
         settings["share"] = clean_share(None, settings.get("share") if isinstance(settings.get("share"), dict) else None)
         settings["shorts_slots"] = clean_shorts_slots(
@@ -508,6 +528,11 @@ class StudioState:
                 if sp is None:
                     raise StudioError(f"목소리 빠르기는 {VOICE_SPEED_MIN}~{VOICE_SPEED_MAX}배 사이로 골라 주세요.")
                 s["voice_speed"] = sp
+            if "thumb_front" in patch:
+                front = clean_thumb_front(patch["thumb_front"])
+                if front is None:
+                    raise StudioError("쇼츠 맨 앞 썸네일은 끔 · 0.5초 · 1초 · 1.5초 · 2초 가운데 골라 주세요.")
+                s["thumb_front"] = front
             for key, lo, hi in (("research_days", 7, 365), ("usd_krw", 500, 5000)):
                 if key in patch:
                     try:

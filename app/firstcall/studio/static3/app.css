@@ -1254,3 +1254,75 @@ body.pkopen { overflow: hidden; }
 .pfth { width: 50px; height: 50px; border-radius: 6px; overflow: hidden; background: var(--panel2); border: 1px solid var(--line3); padding: 0; display: block; }
 button.pfth { cursor: pointer; }
 .pfth img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* 0.7.6 영상 목록 정리(날짜 · 기간 · 종류 · 롱폼에서 뽑은 쇼츠) */
+.binhd .vmbig { flex: none; height: 22px; padding: 0 8px; border: 1px solid var(--line4); border-radius: 5px; background: transparent;
+  color: var(--sub); font: inherit; font-size: 11px; white-space: nowrap; }
+.binhd .vmbig:hover { color: #fff; border-color: #55555C; }
+.vmchips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.vmchips button { height: 26px; padding: 0 10px; border: 1px solid var(--line4); border-radius: 13px; background: transparent; color: var(--sub);
+  font: inherit; font-size: 12px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.vmchips button:hover { color: #fff; border-color: #55555C; }
+.vmchips button.on { background: var(--teal-bg); border-color: var(--teal-bd); color: var(--teal-l); font-weight: 600; }
+.vmchips small { font-family: var(--mono); font-size: 11px; font-weight: 400; color: var(--mute); }
+.vmchips button.on small { color: var(--teal-t); }
+.vmchips.side { flex: none; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 3px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.vmchips.side button { height: 22px; padding: 0 7px; border-radius: 11px; font-size: 11px; }
+.vmsh { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 5px 12px; background: var(--panel2);
+  border-bottom: 1px solid var(--line2); font-size: 11px; color: var(--mute); }
+.vmsh b { color: var(--text2); font-weight: 600; }
+.vmsh span { margin-left: auto; font-family: var(--mono); }
+.vi .from { font-size: 11px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vi.child { position: relative; padding-left: 26px; background: rgba(255, 255, 255, .015); }
+.vi.child::before { content: ''; position: absolute; left: 14px; top: 0; bottom: 0; border-left: 1px dashed var(--line4); }
+.vi.child:hover { background: #202024; }
+.tag.vk.long { background: #2A2338; color: #CDBBF5; }
+.tag.vk.fromlong { background: #1E2A36; color: #9FC9F2; }
+.vmhead { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 12px; border: 0; border-bottom: 1px solid var(--line2);
+  background: var(--panel2); color: var(--sub); font: inherit; font-size: 12px; text-align: left; }
+button.vmhead { cursor: pointer; }
+button.vmhead:hover { color: #fff; background: #202024; }
+.vmhead .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vmhead .n { flex: none; font-family: var(--mono); font-size: 11px; color: var(--mute); }
+.vmhead .dot { width: 6px; height: 6px; }
+.vmbar { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; background: var(--panel2); border-bottom: 1px solid var(--line); }
+.vmrow { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; min-width: 0; }
+.vmrow .lb { flex: none; width: 30px; font-size: 12px; color: var(--mute); }
+.vmrow > .vmchips { flex: 1 1 260px; }
+.vmpick { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.vmpick .in { width: 150px; }
+.vmarch { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--sub); cursor: pointer; }
+.vmbody { display: flex; flex-direction: column; gap: 14px; padding: 12px 16px 28px; }
+.vmsum { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--sub); }
+.vmsum b { color: var(--text); font-weight: 600; }
+.vmg { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.vmgh { margin: 0; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--head2); border-bottom: 1px solid var(--line);
+  font-size: 13px; font-weight: 600; color: var(--text2); }
+.vmgh span { margin-left: auto; font-family: var(--mono); font-size: 11.5px; font-weight: 400; color: var(--mute); }
+.vmg .vlist { overflow: visible; }
+.vmg .vlist > :last-child { border-bottom: 0; }
+.vi.vmi .tt { font-size: 13px; }
+.vmfam { display: flex; flex-direction: column; border-bottom: 1px solid var(--line2); }
+.vmfam > .vi { border-bottom: 0; }
+.vmnest { display: flex; flex-direction: column; gap: 4px; padding: 0 12px 10px 93px; }
+.vmnest .hd { font-size: 11px; color: var(--mute); }
+.vmnest ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.vmn { width: 100%; display: grid; grid-template-columns: 136px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 9px;
+  border: 1px solid var(--line2); border-radius: 6px; background: var(--panel2); color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.vmn:hover { background: #202024; border-color: var(--line4); }
+.vmn .w { color: var(--sub); font-size: 11.5px; white-space: nowrap; }
+.vmn .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.vmn .s { font-size: 11px; white-space: nowrap; }
+@media (max-width: 900px) {
+  .vmbar, .vmbody { padding-left: 12px; padding-right: 12px; }
+  .vmnest { padding-left: 12px; }
+  .vmn { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .vmn .t { white-space: normal; }
+  .vmchips button { height: 32px; }
+}
+/* 0.7.6 검수 칸: 영상 보고 → 썸네일 고르기 → 검수 통과 → 바로 올리기(쇼츠는 맨 앞에 썸네일) */
+.thpass { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--teal-bd); border-radius: 8px; background: var(--teal-bg); }
+.thpass b { color: var(--teal-l); font-size: 13px; }
+.thpass p { margin: 0; }
+.thumbc { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.thumbc > .btn { width: 100%; justify-content: center; white-space: normal; line-height: 1.3; height: auto; min-height: 30px; padding: 5px 8px; }

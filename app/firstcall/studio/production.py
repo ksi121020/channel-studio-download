@@ -19,7 +19,7 @@ from ..scheduler import next_slot
 from ..store import FAILED as LEGACY_FAILED
 from ..store import SCHEDULED, TEST, Store
 from .state import (APPROVED, DEFAULT_VOICE_SPEED, FORMATS, IDLE, LAUNCH_DEFAULT, READY, RUNNING, STAGE_KO, STAGES,
-                    StudioError, StudioState, clean_speed, now_iso)
+                    THUMB_FRONT_DEFAULT, StudioError, StudioState, clean_speed, clean_thumb_front, now_iso)
 
 LEAD_SECONDS, TAIL_SECONDS = 0.15, 0.7
 SHORTS_LIMIT = 179
@@ -1265,6 +1265,130 @@ def upload_body(app: Any, p: dict[str, Any], slot: datetime | None, hold: bool =
     return body
 
 
+# ---------------------------------------------------------------------- 6-1. 쇼츠 맨 앞 썸네일(0.7.6)
+# 2026-12-13 대표님: "검수단계에서 썸네일 선택하기 만들어주고 선택되면 영상젤앞에 썸네일 추가해주고 올릴때 젤 앞화면 썸네일화면이
+# 나오게 해주면 좋겠어 … 모든지 자동화가 우선". 쇼츠를 올리기 바로 앞에, 고른 썸네일을 영상 맨 앞에 (채널 설정) 초만큼 붙인 판을
+# 만들어 그 판을 올린다. 원래 영상은 그대로 둔다(편집실에서 다시 고칠 때 쓴다). 유튜브 썸네일 올리기(API)도 예전처럼 같이 한다.
+FRONT_SUFFIX = "_front.mp4"
+
+
+def thumb_front(settings: dict[str, Any] | None) -> float:
+    """채널 설정의 '쇼츠 맨 앞 썸네일' 초(0 이면 붙이지 않는다)."""
+    v = clean_thumb_front((settings or {}).get("thumb_front"))
+    return THUMB_FRONT_DEFAULT if v is None else v
+
+
+def front_still(thumb: Path, w: int, h: int) -> Any:
+    """썸네일을 영상 크기(w×h) 한 장으로. 비율이 거의 같으면(쇼츠 썸네일 1080×1920) 꽉 채우고,
+    다르면(가로 사진 같은 것) 글자가 잘리지 않게 통째로 가운데에 놓고 남는 곳은 같은 그림을 흐리게 깐다."""
+    from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+
+    with Image.open(thumb) as im:
+        src = im.convert("RGB")
+    if abs(src.width / src.height - w / h) <= 0.04 * (w / h):
+        return ImageOps.fit(src, (w, h), Image.LANCZOS)
+    back = ImageOps.fit(src, (max(1, w // 8), max(1, h // 8)), Image.BILINEAR).filter(ImageFilter.GaussianBlur(3))
+    canvas = ImageEnhance.Brightness(back.resize((w, h), Image.BILINEAR)).enhance(0.55)
+    scale = min(w / src.width, h / src.height)
+    fw, fh = max(1, int(src.width * scale)), max(1, int(src.height * scale))
+    canvas.paste(src.resize((fw, fh), Image.LANCZOS), ((w - fw) // 2, (h - fh) // 2))
+    return canvas
+
+
+def make_front(video: Path, thumb: Path, dst: Path, lead: float, crf: int = 18, preset: str = "veryfast") -> float:
+    """video 맨 앞에 thumb 를 lead 초 붙인 영상을 dst 에 만든다(그동안 소리는 조용히). 화면 크기·초당 화면 수는 원래 영상대로.
+    돌려주는 값: 새 영상 길이(초)."""
+    info = media.probe(video)
+    if not info["w"] or not info["h"] or not info["seconds"]:
+        raise StudioError("영상 파일을 읽지 못했어요")
+    w, h = info["w"] - info["w"] % 2, info["h"] - info["h"] % 2
+    fps = f"{(info['fps'] if 10 <= info['fps'] <= 120 else 30.0):.3f}".rstrip("0").rstrip(".")
+    sr = media.SAMPLE_RATE
+    still = dst.with_name(dst.stem + "_still.jpg")
+    front_still(thumb, w, h).save(still, quality=95)
+    tmp = dst.with_name(dst.stem + ".part.mp4")
+    look = f"scale={w}:{h},setsar=1,fps={fps},format=yuv420p"
+    args = ["-loop", "1", "-framerate", fps, "-t", f"{lead:.3f}", "-i", str(still), "-i", str(video)]
+    graph = f"[0:v]{look}[v0];[1:v]{look}[v1];"
+    if info["audio"]:
+        args += ["-f", "lavfi", "-t", f"{lead:.3f}", "-i", f"anullsrc=r={sr}:cl=stereo"]
+        graph += (f"[2:a]aformat=sample_rates={sr}:channel_layouts=stereo[a0];"
+                  f"[1:a]aresample={sr},aformat=sample_rates={sr}:channel_layouts=stereo[a1];"
+                  "[v0][a0][v1][a1]concat=n=2:v=1:a=1[v][a]")
+        maps = ["-map", "[v]", "-map", "[a]", "-c:a", "aac", "-b:a", "192k", "-ar", str(sr)]
+    else:
+        graph += "[v0][v1]concat=n=2:v=1:a=0[v]"
+        maps = ["-map", "[v]"]
+    try:
+        media.run_ffmpeg([*args, "-filter_complex", graph, *maps, "-c:v", "libx264", "-preset", preset,
+                          "-crf", str(crf), "-r", fps, "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp)])
+        tmp.replace(dst)
+    finally:
+        still.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+    return media.probe(dst)["seconds"] or info["seconds"] + lead
+
+
+def front_video(app: Any, state: StudioState, pid: str, work: Path, step: Any = None) -> tuple[Path, str]:
+    """올릴 영상 파일과 알릴 말. 쇼츠는 고른 썸네일을 맨 앞에 붙인 판(같은 썸네일로 이미 만들었으면 그대로 쓴다).
+    롱폼 · 설정이 '끔' · 썸네일이 없으면 원래 영상. 만들다 실패해도 원래 영상으로 올린다(까닭을 알린다)."""
+    p = state.project(pid) or {}
+    v = p.get("video") or {}
+    plain = work / str(v.get("file") or "")
+    if V.shape_of(p) != "short" or not v.get("file"):
+        return plain, ""
+    lead = thumb_front(state.settings())
+    thumb = V.chosen_thumb(p, work)
+    if lead <= 0 or thumb is None:
+        return plain, ""
+    if float(v.get("seconds") or 0) + lead > SHORTS_LIMIT:
+        return plain, "영상이 3분에 가까워서 맨 앞 썸네일은 붙이지 않았어요(붙이면 3분이 넘어 쇼츠로 올라가지 않아요)"
+    st = thumb.stat()
+    sig = f"{v.get('file')}|{v.get('at')}|{thumb.name}|{st.st_size}|{int(st.st_mtime)}|{lead:g}"
+    dst = work / f"{pid}{FRONT_SUFFIX}"
+    if (v.get("front") or {}).get("sig") == sig and dst.is_file() and dst.stat().st_size > 0:
+        return dst, f"고른 썸네일을 맨 앞에 {lead:g}초 붙인 영상으로 올려요(첫 화면이 썸네일이에요)"
+    if step:
+        step(f"고른 썸네일을 영상 맨 앞에 {lead:g}초 붙이는 중이에요")
+    try:
+        total = make_front(plain, thumb, dst, lead, preset=str((app.cfg.get("video") or {}).get("preset") or "veryfast"))
+        info = {"file": dst.name, "thumb": _rel(thumb, work), "lead": lead, "seconds": round(total, 2),
+                "sig": sig, "at": now_iso()}
+    except Exception as e:
+        return plain, f"맨 앞 썸네일을 붙이지 못해서 원래 영상으로 올려요({str(e)[:160]})"
+
+    def keep(q: dict[str, Any]) -> None:
+        qv = q.get("video")
+        if isinstance(qv, dict) and qv.get("file") == v.get("file") and qv.get("at") == v.get("at"):
+            qv["front"] = info              # 그 사이에 영상을 다시 만들었으면 남기지 않는다
+
+    state.update_project(pid, keep)
+    return dst, f"고른 썸네일을 영상 맨 앞에 {lead:g}초 붙였어요(첫 화면이 썸네일이에요)"
+
+
+def upload_file(p: dict[str, Any], work: Path) -> tuple[Path, float]:
+    """다른 곳(인스타·페북·틱톡)에 올릴 영상과 맨 앞에 붙인 초. 지금 고른 썸네일로 만든 맨 앞 썸네일판이 있으면 그것,
+    없으면(롱폼·끔·아직 안 만듦·그 뒤에 다른 썸네일을 고름) 원래 영상과 0."""
+    v = p.get("video") or {}
+    plain = work / str(v.get("file") or "")
+    fr = v.get("front") or {}
+    f = work / str(fr.get("file") or "")
+    thumb = V.chosen_thumb(p, work)
+    same_video = str(fr.get("sig") or "").startswith(f"{v.get('file')}|{v.get('at')}|")   # 그 뒤에 영상을 다시 만들지 않았다
+    if (V.shape_of(p) == "short" and fr.get("file") and f.is_file() and thumb is not None and same_video
+            and fr.get("thumb") == _rel(thumb, work)):
+        return f, float(fr.get("lead") or 0)
+    return plain, 0.0
+
+
+def _rel(path: Path, work: Path) -> str:
+    """작업 폴더 안 파일은 'thumbs/t0.jpg' 처럼, 아니면 전체 경로(비교에만 쓴다)."""
+    try:
+        return path.relative_to(work).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
 def schedule(app: Any, state: StudioState, pid: str, job: Any, publish_at: str = "", **_: Any) -> None:
     p = state.project(pid)
     if uploaded(p):
@@ -1273,9 +1397,21 @@ def schedule(app: Any, state: StudioState, pid: str, job: Any, publish_at: str =
         raise StudioError("법 검수에 걸린 표현이 남아 있어요. 대본을 고친 뒤에 올려 주세요.")
     work = work_dir(app, pid)
     if not youtube_on(app.cfg):          # 유튜브를 쓰지 않는 묶음: 올리지 않고 영상만 마무리한다
+        note = "유튜브 없이 마무리했어요"
+        try:                             # 0.7.6: 인스타·페북·틱톡에도 맨 앞 썸네일판이 가게 여기서 만들어 둔다
+            made = V.ensure_thumbs(app, p, work)
+            if made:
+                state.update_project(pid, lambda q: q.update(thumbs=made))
+            _, front_note = front_video(app, state, pid, work, lambda t: job.step(0.3, t))
+            if front_note:
+                note += " · " + front_note
+        except Exception:
+            if getattr(job, "cancelled", False):
+                raise                    # 대표님이 멈췄으면 마무리하지 않고 멈춘다
+
         def skip(p: dict[str, Any]) -> None:
             p["upload"] = {"skipped": True, "at": now_iso()}
-            mark(p, "schedule", APPROVED, error="", note="유튜브 없이 마무리했어요")
+            mark(p, "schedule", APPROVED, error="", note=note)
         state.update_project(pid, skip)
         return
     prune_gone(app, state)              # 지운 영상은 예약 자리와 첫 공개 묶음에서 뺀다
@@ -1297,6 +1433,8 @@ def schedule(app: Any, state: StudioState, pid: str, job: Any, publish_at: str =
         state.update_project(pid, lambda q: q.update(thumbs=made))
         p = state.project(pid)
         job.step(note="썸네일이 없어서 영상 장면으로 썸네일을 만들었어요")
+    # 0.7.6: 쇼츠는 고른 썸네일을 맨 앞에 붙인 판을 올린다(못 만들면 원래 영상 · 알림은 아래 notes 로 한 번만)
+    video, front_note = front_video(app, state, pid, work, lambda t: job.step(0.1, t))
     body = upload_body(app, p, None if hold else slot, hold=hold)
     if split and hold:
         job.step(0.2, "쇼츠: 롱폼 공개 시각이 잡힐 때까지 비공개로 올려 두는 중이에요")
@@ -1304,7 +1442,8 @@ def schedule(app: Any, state: StudioState, pid: str, job: Any, publish_at: str =
         job.step(0.2, f"첫 공개 묶음 {L['k']}/{L['count']}: 비공개로 올려 두는 중이에요")
     else:
         job.step(0.2, f"유튜브에 올리는 중이에요. 공개 예약: {ko_time(slot)}")
-    vid, notes = youtube.upload_with_notes(app.google.youtube, work / p["video"]["file"], body)
+    vid, notes = youtube.upload_with_notes(app.google.youtube, video, body)
+    notes = [front_note, *notes] if front_note else list(notes)
     thumb = V.chosen_thumb(p, work)
     thumb_error = ""
     if thumb is not None and V.shape_of(p) == "short":

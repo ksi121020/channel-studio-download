@@ -4,7 +4,7 @@
    - 시작 화면은 '자동화 지도', 만드는 모습은 '제작 라이브'(live.js), 작업 카드·편집실은 work.js
    - 예전 화면은 /old 에 그대로 있다(기능을 빼지 않았다). */
 'use strict';
-const BUILD = '0.7.5';
+const BUILD = '0.7.6';
 
 /* ---------------------------------------------------------------- 작은 도구 */
 function h(tag, attrs, ...kids) {
@@ -58,7 +58,7 @@ const S = {
 const SCREENS = {
   start: {name: '자동화 지도', multi: true, noStage: true, noSide: true, flush: true},
   live: {name: '제작 라이브', multi: true, flush: true},
-  list: {name: '영상 목록', multi: true},
+  list: {name: '영상 목록', multi: true, noSide: true, flush: true},      // 0.7.6: 날짜·기간·종류로 정리해서 보는 큰 화면(vids.js)
   meet: {name: '회의실', stage: 2, flush: true},
   research: {name: '조사 · 터지는 공식', stage: 1},
   map: {name: '주제 지도'},
@@ -326,6 +326,7 @@ const MENUS = [
   ]},
   {id: 'view', name: '보기', items: () => [
     ['제작 라이브', () => go('live'), 'live'],
+    ['영상 목록 (날짜·기간·종류별로 보기)', () => go('list'), 'list'],
     ['1 조사 · 터지는 공식', () => go('research'), 'research'],
     ['2 회의실', () => go('meet'), 'meet'],
     ['3 제작 (기획·대본·장면·목소리·편집·검사)', () => go('stage'), 'stage'],
@@ -542,20 +543,27 @@ function sideCards() {
   const rank = c => { const j = cardJobIn(c.bid, c.id); return j && j.status === 'running' ? 0 : j ? 1 : c.stage !== 'done' ? 2 : 3; };
   return all.sort((a, b) => rank(a) - rank(b) || String(b.updated_at).localeCompare(String(a.updated_at)));
 }
-function videoItem(c) {
+/* opt(0.7.6 영상 목록 정리): child = 같은 날 롱폼 밑에 붙인 쇼츠, from = 뽑아 온 롱폼 카드(null 이면 롱폼 카드가 없음),
+   nkids = 롱폼에서 뽑은 쇼츠 수 */
+function videoItem(c, opt) {
+  opt = opt && typeof opt === 'object' ? opt : {};      // cards.map(videoItem) 로 부르면 둘째 값이 순서 번호라서
   const s = statusOf(c);
   const p = progressOf(c);
   const on = S.tab === 'card' && S.card && S.card.id === c.id && S.bundle === c.bid;
-  const tags = [c.shape === 'long' ? h('span', {class: 'tag'}, '롱폼') : null,
+  const tags = [c.shape === 'long' ? h('span', {class: 'tag vk long'}, '롱폼') : c.parent ? h('span', {class: 'tag vk fromlong'}, '롱폼 쇼츠') : null,
+    opt.nkids ? h('span', {class: 'tag'}, `쇼츠 ${opt.nkids}편 뽑음`) : null,
     c.auto && c.auto.on && c.stage !== 'done' ? h('span', {class: 'tag teal'}, '자동') : null,
     c.publish_at && !c.youtube_url ? h('span', {class: 'tag'}, `예약 ${md(c.publish_at)}`) : null,
     c.upload_warn ? h('span', {class: 'tag bad'}, c.upload_warn === 'publish' ? '⚠ 예약 안 걸림' : '⚠ 썸네일 못 올림') : null].filter(Boolean);
-  return h('button', {type: 'button', class: 'vi' + (on ? ' on' : ''), onclick: () => openCard(c.id, c.bid)},
+  const from = opt.from === undefined ? null
+    : h('span', {class: 'from'}, opt.from ? `↳ ‘${String(opt.from.script_title || opt.from.title || '').slice(0, 16)}’에서` : '↳ 롱폼에서 뽑음');
+  return h('button', {type: 'button', class: 'vi' + (on ? ' on' : '') + (opt.child ? ' child' : ''), onclick: () => openCard(c.id, c.bid)},
     h('span', {class: 'th' + (c.shape === 'long' ? ' wide' : ''), style: `color:${bcolor(c.bid)}`},
       c.thumb ? h('img', {alt: '', loading: 'lazy', src: fileOf(c.bid, c.id, c.thumb, c.thumb_at)}) : bname(c.bid).slice(0, 1)),
     h('span', {class: 'tx'},
       h('span', {class: 'l1'}, h('span', {class: 'dot', style: `background:${bcolor(c.bid)}`, 'aria-hidden': 'true'}), bname(c.bid), h('b', null, pct(p))),
       h('span', {class: 'tt'}, c.script_title || c.title),
+      from,
       h('span', {class: 'bar3'}, h('i', {style: `width:${pct(p)};background:${c.stage === 'done' ? 'var(--ok)' : s.kind === 'wait' ? 'var(--dim)' : s.kind === 'you' ? 'var(--amb)' : 'var(--teal)'}`})),
       h('span', {class: 'st', style: `color:${ST_COLOR[s.kind]}`}, s.text),
       tags.length ? h('span', {class: 'tags'}, tags) : null));
@@ -564,23 +572,8 @@ const SIDE = {}, FOOT = {};            // 화면마다 왼쪽 칸과 아래 줄�
 function paintSide() {
   if ((SCREENS[S.tab] || {}).noSide || window.matchMedia('(max-width: 900px)').matches) return;
   if (SIDE[S.tab]) { const [sig, build] = SIDE[S.tab](); once(R.bin, S.tab + '|' + sig, build); return; }
-  const cards = sideCards();
-  const making = cards.filter(c => c.stage !== 'done');
-  const avg = making.length ? making.reduce((a, c) => a + progressOf(c), 0) / making.length : 0;
-  const you = cards.filter(c => statusOf(c).kind === 'you').length;
-  const up = cards.filter(c => c.youtube_url).length;
-  const sig = 'list|' + JSON.stringify([S.scope, S.tab === 'card' && S.card ? S.card.id + S.bundle : '', cards.map(c => [c.bid, c.id, c.rev, statusOf(c).text, Math.round(progressOf(c) * 100), c.thumb, c.thumb_at])]);
-  once(R.bin, sig, () => [
-    h('div', {class: 'binhd'}, h('h2', null, '영상 목록'), h('span', null, `${S.scope === 'all' ? (bundleIds().length > 1 ? '두 채널' : '') : bname(S.scope)} ${cards.length}편`.trim()),
-      h('span', {class: 'r'}, `전체 ${pct(avg)}`)),
-    cards.length ? h('div', {class: 'vlist'}, cards.map(videoItem))
-      : h('div', {class: 'empty'}, '아직 영상이 없어요. 회의실에서 확정하면 여기에 생겨요.'),
-    h('div', {class: 'binft'}, h('span', null, `만드는 중 ${making.length}편 · 대표님 차례 ${you}편 · 올린 영상 ${up}편`),
-      h('span', null, '영상을 누르면 편집실이 열려요. 다 만든 영상은 편집실에서 내려받을 수 있어요'))]);
-}
-function videoItems() {          // 휴대폰 '영상' 화면
-  const cards = sideCards();
-  return cards.length ? cards.map(videoItem) : [h('div', {class: 'empty'}, '아직 영상 카드가 없어요. 회의실에서 확정하거나 주제 지도에서 카드를 만들어 보세요.')];
+  const [sig, build] = vmSide();      // 0.7.6: 만드는 중(예전 순서) + 다 만든 영상 날짜별 · 종류 단추 · '크게 보기'(vids.js)
+  once(R.bin, 'list|' + sig, build);
 }
 function nextPublish() {
   const now = Date.now();
@@ -608,10 +601,8 @@ function paintBnav() {
     h('span', {'aria-hidden': 'true'}, icon), name)));
 }
 
-/* ---------------------------------------------------------------- 화면: 영상(휴대폰) */
+/* ---------------------------------------------------------------- 화면: 영상 목록(휴대폰 '영상' 탭 · PC '크게 보기')은 vids.js */
 const MOUNT = {}, PAINT = {};
-MOUNT.list = () => { R.list = h('div', {class: 'vlist'}); add(R.page, h('div', {class: 'card', style: 'padding:0;overflow:hidden'}, h('div', {class: 'binhd'}, h('h2', null, '영상 목록')), R.list)); };
-PAINT.list = () => { once(R.list, JSON.stringify(sideCards().map(c => [c.bid, c.id, c.rev, statusOf(c).text, Math.round(progressOf(c) * 100), c.thumb])), videoItems); };
 
 /* ---------------------------------------------------------------- 화면: 시작 · 자동화 지도 (시안 3안 첫 장) */
 const MAP = {

@@ -7,15 +7,16 @@ const ED = {waves: new Map(), viral: {}};
 SCREENS.card.flush = true;
 const ED_TABS = [['plan', '기획'], ['script', '대본'], ['voice', '목소리'], ['edit', '편집'], ['check', '검사'], ['schedule', '올리기'], ['set', '설정']];
 
-/* 왼쪽 칸: 이 채널 영상 + 이 영상 내려받기 */
+/* 왼쪽 칸: 이 채널 영상(0.7.6: 만드는 중 + 다 만든 영상 날짜별 · 종류 단추, vids.js) + 이 영상 내려받기 */
 SIDE.card = () => {
   const p = S.card && S.card.data;
-  const cards = cardsOf(S.bundle);
-  const sig = JSON.stringify([S.bundle, S.card && S.card.id, cards.map(c => [c.id, c.rev, statusOf(c).text, Math.round(progressOf(c) * 100), c.thumb]),
-    p ? [p.rev, (p.video || {}).file, ((p.thumbs || {}).at), (p.stages.voice || {}).at] : 0]);
+  const cards = vmRanked(cardsOf(S.bundle));
+  const P = vmSideParts(cards, vmCards([S.bundle]));
+  const sig = JSON.stringify([S.bundle, S.card && S.card.id, P.sig,
+    p ? [p.rev, (p.video || {}).file, ((p.video || {}).front || {}).at, ((p.thumbs || {}).at), (p.stages.voice || {}).at] : 0]);
   return [sig, () => [
-    h('div', {class: 'binhd'}, h('h2', null, '영상 목록'), h('span', null, `${bname(S.bundle)} ${cards.length}편`)),
-    h('div', {class: 'vlist'}, cards.map(videoItem)),
+    h('div', {class: 'binhd'}, h('h2', null, '영상 목록'), h('span', null, `${bname(S.bundle)} ${cards.length}편`), h('span', {class: 'r'}), vmBigBtn()),
+    P.nodes(),
     p ? downloads(p) : null]];
 };
 function downloads(p) {
@@ -23,8 +24,11 @@ function downloads(p) {
   const pick = (th.items || [])[Number.isInteger(th.chosen) ? th.chosen : (th.pick || 0)];
   const name = ((p.script || {}).title || p.title).replace(/[\\/:*?"<>|]/g, ' ').slice(0, 60);
   const item = (label, sub, href, file) => h('a', {class: 'dl', href, download: file}, h('span', null, h('span', null, label), h('span', {class: 's'}, sub)), h('span', {class: 'i', 'aria-hidden': 'true'}, '⤓'));
+  const fr = v && v.front;            // 0.7.6: 고른 썸네일을 맨 앞에 붙여 올린 영상(있으면 그것이 '올린 영상')
   const list = [
-    v ? item('영상 MP4', `${v.shape === 'long' ? '1920×1080' : '1080×1920'} · ${Math.round(v.seconds)}초`, fileUrl(p.id, v.file, v.at), `${name}.mp4`) : null,
+    fr ? item('올린 영상 MP4', `맨 앞 썸네일 ${fr.lead}초 포함 · ${Math.round(fr.seconds || 0)}초`, fileUrl(p.id, fr.file, fr.at), `${name}.mp4`) : null,
+    v ? item(fr ? '원본 MP4' : '영상 MP4', `${v.shape === 'long' ? '1920×1080' : '1080×1920'} · ${Math.round(v.seconds)}초${fr ? ' · 맨 앞 썸네일 없음' : ''}`,
+      fileUrl(p.id, v.file, v.at), fr ? `${name} 원본.mp4` : `${name}.mp4`) : null,
     pick ? item('표지 그림', 'JPG · 고른 썸네일', fileUrl(p.id, pick.file, th.at), `${name} 표지.jpg`) : null,
     v && v.sheet ? item('장면 한눈에', 'PNG · 장면 그림 모아 보기', fileUrl(p.id, v.sheet, v.at), `${name} 장면.png`) : null,
     p.voice ? item('목소리만', 'WAV · 내레이션', fileUrl(p.id, 'voice.wav', p.stages.voice.at), `${name} 목소리.wav`) : null,
