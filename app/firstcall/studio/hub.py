@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ class Hub:
         self._wake = threading.Event()        # 자동 제작을 바로 한 번 더 보게 깨우는 줄
         self._auto_stop = threading.Event()
         self._auto_errors: dict[str, str] = {}
+        self._perf_tried: dict[str, float] = {}   # 0.7.5: 채널마다 성과 숫자를 저절로 가져오려 한 때(실패하면 6시간 뒤 다시)
         if first is not None:                 # 이미 만들어 둔 첫 묶음 작업실을 그대로 쓴다(시험·시연에서)
             first._siblings = lambda: self.links(B.FIRST)
             first.wake = self._wake.set
@@ -322,8 +324,38 @@ class Hub:
 
         return remind.check(self, now)
 
+    # ------------------------------------------------------------------ 0.7.5 성과 숫자 날마다 · 설정 백업 날마다
+    def check_perf(self, now: datetime | None = None) -> list[str]:
+        """유튜브가 이어진 채널은 하루 한 번(9시가 지나서) 숫자를 저절로 가져온다(성과 분석의 '올린 뒤 7일' 숫자가 날마다 쌓이게).
+        실패하면 6시간 뒤에 다시 한다. 시킨 채널 번호를 돌려준다."""
+        from . import perf as PERF
+
+        now = now or datetime.now()
+        started: list[str] = []
+        for bid in self.ids():
+            if not self.notify.seen(bid).get("youtube"):
+                continue
+            if time.time() - self._perf_tried.get(bid, 0.0) < PERF.RETRY_SECONDS:
+                continue
+            try:
+                st = self.studio(bid)
+                if st.jobs.pending("performance") or not PERF.due(st.state.performance(), now):
+                    continue
+                self._perf_tried[bid] = time.time()
+                st.refresh_performance(auto=True)
+                started.append(bid)
+            except Exception as e:
+                self.log.info("성과 숫자 저절로 가져오기 실패 %s: %s", bid, e)
+        return started
+
+    def check_backup(self, now: datetime | None = None) -> dict[str, Any] | None:
+        """하루 한 번 설정 백업(backup.py). 사흘 넘게 못 하면 알림 하나."""
+        from . import backup as BK
+
+        return BK.daily(self.root, self.ids(), self.notify, now=now)
+
     def watch_checks(self) -> None:
-        """10분마다: 연결 점검, 그다음 미리 알림. 하나가 막혀도 다른 하나는 한다."""
+        """10분마다: 연결 점검, 미리 알림, 성과 숫자(하루 한 번), 설정 백업(하루 한 번). 하나가 막혀도 나머지는 한다."""
         try:
             self.check_connections()
         except Exception as e:
@@ -332,6 +364,14 @@ class Hub:
             self.check_due()
         except Exception as e:
             self.log.info("미리 알림 오류: %s", e)
+        try:
+            self.check_perf()
+        except Exception as e:
+            self.log.info("성과 숫자 날마다 가져오기 오류: %s", e)
+        try:
+            self.check_backup()
+        except Exception as e:
+            self.log.info("설정 백업 오류: %s", e)
 
     def start_watch(self, url: str = "") -> None:
         self.notify.studio_url = url

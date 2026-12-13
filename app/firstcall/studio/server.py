@@ -197,6 +197,22 @@ def _meeting_say(s: Studio, m: Any, q: dict, b: dict) -> Any:
     return {"job": s.meeting_say(m.group(1), str(b.get("text") or ""), b.get("files")).id}
 
 
+# ---- 0.7.5 자비스가 부르는 회의방 문(대표님만 · 채널은 X-Bundle 로) · 자비스로 온 말의 할 일 '이대로 하기 · 안 하기'
+@route("POST", "/api/jarvis/meeting")
+def _jarvis_say(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return s.jarvis_say(str(b.get("text") or ""), str(b.get("mid") or ""), b.get("new") is True, b.get("act") is True)
+
+
+@route("GET", "/api/jarvis/meeting")
+def _jarvis_meeting(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return s.jarvis_meeting((q.get("mid") or [""])[0])
+
+
+@route("POST", f"/api/meeting/{ID}/held")
+def _meeting_held(s: Studio, m: Any, q: dict, b: dict) -> Any:
+    return s.meeting_held(m.group(1), str(b.get("at") or ""), b.get("run") is True)
+
+
 # ---- 0.6.3 회의방 오른쪽 업로드 계획 · 영상 고치기 대화 · 멈추기·이어서 · 기획 고치기
 @route("GET", "/api/calendar")
 def _calendar(s: Studio, m: Any, q: dict, b: dict) -> Any:
@@ -822,7 +838,22 @@ HUB_ROUTES: dict[tuple[str, str], HubRoute] = {
     ("GET", "/api/update"): lambda hub, q, b: _update_status(hub),
     ("POST", "/api/update/check"): lambda hub, q, b: _upd(lambda: hub.updater.check() if hub.updater else _update_status(hub)),
     ("POST", "/api/update/now"): lambda hub, q, b: _upd(lambda: hub.updater.install() if hub.updater else _update_status(hub)),
+    # 0.7.5 설정 백업(하루 한 번 원드라이브 등에 zip). 대표님만(PC 전체 설정)
+    ("GET", "/api/backup"): lambda hub, q, b: _bk(lambda bk: bk.public(hub.root)),
+    ("POST", "/api/backup"): lambda hub, q, b: _bk(lambda bk: bk.configure(
+        hub.root, b.get("folder") if "folder" in b else None, b.get("on") if "on" in b else None)),
+    ("POST", "/api/backup/now"): lambda hub, q, b: _bk(lambda bk: (bk.make(hub.root, hub.ids()), bk.public(hub.root))[1]),
+    ("POST", "/api/backup/open"): lambda hub, q, b: _bk(lambda bk: bk.open_folder(hub.root)),
 }
+
+
+def _bk(fn: Callable[[Any], Any]) -> Any:
+    from . import backup
+
+    try:
+        return fn(backup)
+    except backup.BackupError as e:
+        raise StudioError(str(e))
 
 
 def _update_status(hub: Hub) -> dict[str, Any]:
@@ -841,7 +872,8 @@ def _upd(fn: Callable[[], Any]) -> Any:
 
 ONLY_OWNER = "대표님만 할 수 있어요(PC 전체 설정이에요)."
 # 채널 길이지만 PC 자체를 건드리는 일(폴더 열기·바탕화면 바로가기·블로그 도구 설치)은 대표님만
-OWNER_PATHS = {"/api/open", "/api/shortcut", "/api/blog/install"}
+OWNER_PATHS = {"/api/open", "/api/shortcut", "/api/blog/install",
+               "/api/jarvis/meeting"}          # 0.7.5: 자비스(대표님 비서)가 부르는 회의방 문도 대표님 기기만
 NOT_YOURS = "이 채널은 볼 수 없어요. 대표님께 채널을 열어 달라고 해 주세요."
 
 

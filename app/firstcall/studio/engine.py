@@ -23,6 +23,7 @@ from .. import release
 from ..config import (ROOT, Paths, load_config, load_env, remove_env_value, secret, set_config_value,
                       write_env_value)
 from . import meeting as M
+from . import perf as PERF
 from . import production as P
 from . import research as R
 from . import seed as seedmod
@@ -31,7 +32,7 @@ from . import share as SH
 from .jobs import Events, Job, JobCancelled, JobRunner, usage_cost_usd
 from .editroom import EditRoomMixin
 from .footage import FootageMixin
-from .jarvis import EFFORTS, JarvisMixin, effort_of, looked_line
+from .jarvis import EFFORTS, HELD_NOTE, JarvisMixin, act_line, effort_of, looked_line
 from .picks import PickMixin
 from .plus import PlusMixin
 from . import thumbstyle as TS
@@ -44,6 +45,7 @@ from .state import (APPROVED, FAILED, FORMAT_KO, IDLE, PLATFORM_KO, PLATFORMS, P
 VOICE_PROVIDERS = ("silent", "windows", "typecast", "elevenlabs")
 ID_RE = re.compile(r"[A-Za-z0-9_\-]{0,80}")
 TOKEN_RE = re.compile(r"[A-Za-z0-9_\-|.]{30,1200}")
+MEETING_ID_RE = re.compile(r"M\d{8}-\d{2}")          # 0.7.5 자비스가 부르는 회의 번호
 TEST_LINE = profmod.DRIVER["test_line"]          # 첫콜막콜의 목소리 시험 문장
 APP_TITLE = "채널 스튜디오"
 # 묶음 설정 화면에서 고칠 수 있는 채널 칸(config.yaml 의 channel 아래). (칸, 화면 이름, 최대 글자 수)
@@ -545,9 +547,12 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
         self.events.add("회의를 열었어요.")
         return m
 
-    def meeting_say(self, mid: str, text: str, files: Any = None) -> Job:
+    def meeting_say(self, mid: str, text: str, files: Any = None, via: str = "", act: bool = True) -> Job:
         """0.6.3: 회의방은 대표님과 Claude 의 대화가 전부다. Claude 가 답 끝에 적은 할 일(계획 넣기·확정한 편 제작·영상 고치기 등)은
-        답을 보여 드린 뒤 바로 하고, 된 일을 답 아래에 짧게 붙인다. 사진·영상을 붙여 말할 수 있다."""
+        답을 보여 드린 뒤 바로 하고, 된 일을 답 아래에 짧게 붙인다. 사진·영상을 붙여 말할 수 있다.
+
+        0.7.5: via="jarvis" 는 자비스(대표님 PC의 비서)가 전해 온 말이다. act=False 면 Claude 가 할 일을 적어도 바로 하지 않고
+        답 아래에 '이대로 하기 · 안 하기' 단추로 남긴다(대표님이 회의방에서 누른다 — meeting_held)."""
         text = (text or "").strip()
         files = self._clean_files(mid, files)
         if not text and not files:
@@ -558,7 +563,8 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
         def add(m: dict[str, Any]) -> None:
             if m.get("busy"):
                 raise StudioError("답을 쓰는 중이에요. 잠시만 기다려 주세요.")
-            m["messages"].append({"role": "user", "text": text[:6000], "at": now_iso(), **({"files": files} if files else {})})
+            m["messages"].append({"role": "user", "text": text[:6000], "at": now_iso(), **({"files": files} if files else {}),
+                                  **({"via": via} if via else {})})
             m["busy"] = True
 
         self.state.update_meeting(mid, add)
@@ -580,6 +586,11 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
                 self.state.update_meeting(mid, lambda m: (m["messages"].append(msg), m.__setitem__("busy", False)))
                 raise
             acts = out.get("actions") or []
+            if acts and not act:
+                # 0.7.5: 자비스로 전해 온 말 — 할 일은 대표님이 회의방에서 '이대로 하기'를 눌러야 한다
+                msg["held"] = acts
+                msg["done"] = [HELD_NOTE] + ["· " + act_line(a) for a in acts]
+                acts = []
             if acts:
                 msg["working"] = True             # 할 일을 하는 동안 답 아래에 '하는 중' 표시
             self.state.update_meeting(mid, lambda m: (m["messages"].append(msg), m.__setitem__("busy", False)))
@@ -601,6 +612,81 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
             self.state.update_meeting(mid, put)
 
         return self.jobs.submit("meeting", "회의 답변", run, ref=mid, lane="chat")
+
+    def meeting_held(self, mid: str, at: str, run: bool) -> dict[str, Any]:
+        """0.7.5: 자비스로 온 말에 Claude 가 적어 둔 할 일을 대표님이 '이대로 하기'(run=True) 또는 '안 하기'로 정한다."""
+        if not MEETING_ID_RE.fullmatch(mid or "") or not self.state.meeting(mid):
+            raise StudioError("회의를 찾지 못했어요.")
+        got: dict[str, Any] = {}
+
+        def claim(mm: dict[str, Any]) -> None:
+            # 찾기와 꺼내기를 회의 파일 잠금 안에서 한 번에 한다(두 번 빨리 눌러도 할 일은 한 번만)
+            for x in reversed(mm["messages"]):
+                if x.get("role") == "assistant" and x.get("at") == at and x.get("held"):
+                    got["acts"] = [a for a in x.pop("held") if isinstance(a, dict)]
+                    if run:
+                        x["working"], x["done"] = True, []
+                    else:
+                        x["done"] = ["✖ 자비스로 전해 온 말의 할 일은 하지 않기로 했어요"]
+                    return
+
+        self.state.update_meeting(mid, claim)
+        if "acts" not in got:
+            raise StudioError("기다리는 할 일이 없어요(이미 했거나 안 하기로 했어요).")
+        if not run:
+            self.events.add("회의방: 자비스로 온 할 일을 하지 않기로 했어요.")
+            return {"ok": True}
+
+        def work(job: Job) -> None:
+            try:
+                done = self.meeting_do(mid, got["acts"], job)
+            except Exception as e:
+                done = [f"⚠ 하던 일이 멈췄어요({str(e)[:160] or type(e).__name__})"]
+
+            def put(mm: dict[str, Any]) -> None:
+                for x in reversed(mm["messages"]):
+                    if x.get("role") == "assistant" and x.get("at") == at and x.get("working"):
+                        x.pop("working", None)
+                        x["done"] = done or ["✔ 말씀하신 일을 했어요"]
+                        return
+            self.state.update_meeting(mid, put)
+
+        return {"job": self.jobs.submit("meeting", "회의방 할 일(자비스로 온 말)", work, ref=mid, lane="chat").id}
+
+    # ------------------------------------------------------------------ 0.7.5 자비스가 부르는 회의방 문
+    def jarvis_say(self, text: str, mid: str = "", new: bool = False, act: bool = False) -> dict[str, Any]:
+        """자비스(대표님 PC의 비서)가 대표님 말을 이 채널 회의방에 전한다. mid 가 없으면 가장 최근 회의(없거나 new 면 새 회의).
+
+        act=False(기본): 회의방 Claude 가 할 일(계획 넣기·제작·고치기 등)을 적어도 바로 하지 않고 '이대로 하기' 단추로 남긴다.
+        자비스는 대표님이 자비스 화면에서 '실행 → 네'를 눌렀을 때만 act=True 로 보낸다(자비스 쪽 약속)."""
+        text = (text or "").strip()
+        if not text:
+            raise StudioError("회의방에 전할 말이 비어 있어요.")
+        if mid:
+            if not MEETING_ID_RE.fullmatch(mid) or not self.state.meeting(mid):
+                raise StudioError("그 회의를 찾지 못했어요.")
+        else:
+            ms = self.state.meetings()
+            mid = ms[0]["id"] if ms and not new else self.new_meeting()["id"]
+        job = self.meeting_say(mid, text, via="jarvis", act=act)
+        return {"mid": mid, "job": job.id, "bundle": B.public_id(self.paths), "name": self.bundle_info().get("name", ""),
+                "act": act}
+
+    def jarvis_meeting(self, mid: str) -> dict[str, Any]:
+        """자비스가 회의방 답을 받아 간다: 자비스로 전한 마지막 말과 그 뒤의 첫 답(아직 쓰는 중이면 busy)."""
+        if not MEETING_ID_RE.fullmatch(mid or ""):
+            raise StudioError("회의 번호는 M20261213-01 모양이에요.")
+        m = self.state.meeting(mid)
+        if not m:
+            raise StudioError("그 회의를 찾지 못했어요.")
+        msgs = m.get("messages") or []
+        idx = max((i for i, x in enumerate(msgs) if x.get("role") == "user" and x.get("via") == "jarvis"), default=-1)
+        ans = next((x for x in msgs[idx + 1:] if x.get("role") in ("assistant", "notice")), None) if idx >= 0 else None
+        return {"mid": mid, "busy": bool(m.get("busy")) or bool((ans or {}).get("working")),
+                "asked": str(msgs[idx].get("text") or "") if idx >= 0 else "",
+                "answer": str((ans or {}).get("text") or ""), "kind": str((ans or {}).get("role") or ""),
+                "at": str((ans or {}).get("at") or ""), "done": [str(x) for x in (ans or {}).get("done") or []],
+                "waiting": [act_line(a) for a in (ans or {}).get("held") or [] if isinstance(a, dict)]}
 
     def delete_meeting(self, mid: str) -> dict[str, Any]:
         """회의를 통째로 지운다(휴지통 폴더에 남는다). 확정한 방향과 회의로 만든 영상 카드는 그대로 둔다."""
@@ -1950,7 +2036,8 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
         return self.auto_status()
 
     # ------------------------------------------------------------------ 5. 성적
-    def refresh_performance(self) -> Job:
+    def refresh_performance(self, auto: bool = False) -> Job:
+        """채널 숫자를 가져온다. auto(0.7.5): 하루 한 번 저절로(hub.check_perf) — 날마다 쌓여야 '올린 뒤 7일' 숫자가 생긴다."""
         if self.jobs.pending("performance"):
             raise StudioError("성적을 가져오는 중이에요.")
 
@@ -1964,17 +2051,42 @@ class Studio(JarvisMixin, PickMixin, PlusMixin, EditRoomMixin, FootageMixin):
                 analytics = None
             own = R.own(yt, analytics, recent=50)
             self._snap(own)
-            self.state.set_performance({"at": now_iso(), "channel": own})
+            old = self.state.performance() or {}
+            # 0.7.5: 올린 지 30일 안 된 영상마다 날짜별 조회수(성과 분석의 '1·3·7일째')
+            self.state.set_performance({"at": now_iso(), "auto": auto, "channel": own,
+                                        "days": PERF.track(old.get("days"), own.get("recent") or [], date.today().isoformat())})
             job.step(0.8, "인스타그램 게시물 숫자를 가져오는 중이에요")
             try:
                 self.refresh_share_stats(job)
             except Exception as e:      # 인스타 숫자가 없어도 유튜브 숫자는 남긴다
                 job.step(note=f"인스타 숫자는 가져오지 못했어요({type(e).__name__})")
 
-        return self.jobs.submit("performance", "채널 성적 가져오기", run)
+        return self.jobs.submit("performance", "채널 성적 가져오기" + (" (날마다 저절로)" if auto else ""), run)
 
     def performance(self) -> dict[str, Any]:
-        return {"data": self.state.performance(), "snapshots": self.state.snapshots(), "posts": self.posts()}
+        data = self.state.performance()
+        snaps = self.state.snapshots()
+        return {"data": data, "snapshots": snaps, "posts": self.posts(),
+                "analysis": PERF.analyze(data, self._perf_cards(), snaps)}
+
+    def perf_analysis(self) -> dict[str, Any]:
+        """0.7.5 성과 분석(성과 화면·회의방이 같이 본다)."""
+        return PERF.analyze(self.state.performance(), self._perf_cards(), self.state.snapshots())
+
+    def _perf_cards(self) -> list[dict[str, Any]]:
+        """스튜디오 카드 가운데 유튜브에 올린 것(성과 분석이 '우리가 만든 영상'으로 본다)."""
+        out = []
+        for p in self.state.projects(include_archived=True):
+            up = p.get("upload") or {}
+            if not up.get("youtube_id"):
+                continue
+            sc = p.get("script") or {}
+            scenes = sc.get("scenes") or []
+            first = scenes[0] if scenes and isinstance(scenes[0], dict) else {}
+            out.append({"pid": p["id"], "title": sc.get("title") or p.get("title", ""), "youtube_id": str(up["youtube_id"]),
+                        "hook": str(first.get("say") or "")[:80], "publish_at": str(up.get("publish_at") or ""),
+                        "shape": str(p.get("shape") or "")})
+        return out
 
     # ------------------------------------------------------------------ 묶음
     def _cfg(self, quiet: bool = False) -> dict[str, Any]:

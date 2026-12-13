@@ -36,6 +36,7 @@ from ..director import WEB_TEMPLATES
 from . import edits as E
 from . import footclip as FC
 from . import meeting as M
+from . import perf as perfmod
 from . import production as P
 from . import visual as V
 from .jobs import Job
@@ -101,6 +102,20 @@ AGENT_HOW = (
     '  {"do":"picture","text":"그릴 그림 설명"}\n'
     '  {"do":"remember"}\n'
 )
+
+# 0.7.5: 자비스(대표님 PC의 비서)로 전해 온 말에 Claude 가 적은 할 일은 바로 하지 않고 대표님이 회의방에서 정한다
+HELD_NOTE = "⏸ 자비스로 전해 온 말이라 아래 할 일은 아직 안 했어요. '이대로 하기'를 누르면 해요"
+ACT_KO = {"plan": "업로드 계획에 넣기", "unplan": "계획에서 빼기", "produce": "제작 시작", "fix": "영상 고치기",
+          "stop": "제작 멈추기", "resume": "제작 이어서 하기", "use_file": "붙인 파일 넣기", "voice": "목소리 후보 만들기",
+          "picture": "그림 그리기", "remember": "방향서에 남기기"}
+
+
+def act_line(a: dict[str, Any]) -> str:
+    """할 일 하나를 대표님이 읽는 한 줄로(예: '제작 시작 · 2026-12-15 · 블랙 기사 vs 칭찬 기사')."""
+    do = str(a.get("do") or "")
+    what = [str(a[k])[:40] for k in ("date", "title", "video", "request", "want", "text") if a.get(k)]
+    return ACT_KO.get(do, do or "할 일") + (" · " + " · ".join(what[:2]) if what else "")
+
 
 # 0.7.2: 답에서 '지금 하겠다'고 한 말(할 일을 빠뜨렸는지 볼 때)
 PROMISE_RE = re.compile(r"(시작할게요|시작하겠습니다|만들게요|만들겠습니다|이어서\s*만들|이어서\s*할게요|넣을게요|넣어\s*둘게요|"
@@ -673,6 +688,11 @@ class JarvisMixin:
         top = sorted(ch.get("recent") or [], key=lambda r: int(r.get("views") or 0), reverse=True)[:3]
         if top:
             lines.append("조회가 많은 영상: " + " / ".join(f"{r.get('title', '')[:30]}({_num(r.get('views'))}회)" for r in top))
+        # 0.7.5 성과 분석(성과 화면과 같은 내용): 우리가 만든 영상의 '평균 대비', 까닭 짐작, 찾은 점, 회의 안건 후보
+        try:
+            lines += perfmod.brief_lines(self.perf_analysis())  # type: ignore[attr-defined]
+        except Exception:
+            pass
         return "\n".join(lines)
 
     # ---------------------------------------------------------------- 0.6.4 회의방이 찾아보는 자료
@@ -704,6 +724,15 @@ class JarvisMixin:
                          if r.get("id") == up.get("youtube_id")), None)
             if perf:
                 out.append(f"- 성적: 조회 {_num(perf.get('views'))} · 좋아요 {_num(perf.get('likes'))} · 댓글 {_num(perf.get('comments'))}")
+                try:                       # 0.7.5 성과 분석: 같은 모양 영상과 견준 값·까닭 짐작·올린 뒤 날짜별 조회
+                    x = next((r for r in self.perf_analysis()["ours"] if r["id"] == up.get("youtube_id")), None)  # type: ignore[attr-defined]
+                except Exception:
+                    x = None
+                if x:
+                    days = " · ".join(f"{n}일째 {x[k]:,}" for n, k in ((1, "d1"), (3, "d3"), (7, "d7")) if x.get(k) is not None)
+                    out.append(f"- 성과 분석: {x['mark_ko']}" + (f"({perfmod.vs_text(x)})" if x.get("vs") is not None else "")
+                               + (f" · 평균 시청 {x['avg_pct']}%" if x.get("avg_pct") is not None else "")
+                               + (f" · {days}" if days else "") + ("".join(f" · {w}" for w in x.get("why") or [])))
         if p.get("memo"):
             out.append(f"- 메모: {str(p['memo'])[:600]}")
         ms = p.get("meeting_script") or {}
@@ -735,11 +764,22 @@ class JarvisMixin:
             rows = ch.get("recent") or []
             if rows:
                 avg = sum(int(r.get("views") or 0) for r in rows) / max(1, len(rows))
-                out.append(f"\n최근 영상 {len(rows)}개(최신 순, 평균 조회 {avg:,.0f}회):")
+                vst = ch.get("video_stats") if isinstance(ch.get("video_stats"), dict) else {}
+                try:
+                    mine = {x["id"]: x for x in self.perf_analysis()["ours"]}  # type: ignore[attr-defined]
+                except Exception:
+                    mine = {}
+                out.append(f"\n최근 영상 {len(rows)}개(최신 순, 평균 조회 {avg:,.0f}회) — '우리 카드'는 스튜디오에서 만든 영상:")
                 for r in rows[:50]:
                     secs = int(r.get("seconds") or 0)
+                    st = vst.get(r.get("id")) or {}
+                    x = mine.get(r.get("id")) or {}
+                    extra = (f" · 평균 시청 {st['avg_pct']}%" if st.get("avg_pct") else "") + \
+                        (f" · 우리 카드 {x['pid']}" + (f"({perfmod.vs_text(x)})" if x.get("vs") is not None else
+                                                     f"({x.get('mark_ko', '')})") if x else "")
                     out.append(f"- {r.get('published', '')} · {'쇼츠' if r.get('short') else '롱폼'} {secs // 60}:{secs % 60:02d} · "
-                               f"조회 {_num(r.get('views'))} · 좋아요 {_num(r.get('likes'))} · 댓글 {_num(r.get('comments'))} · {r.get('title', '')}")
+                               f"조회 {_num(r.get('views'))} · 좋아요 {_num(r.get('likes'))} · 댓글 {_num(r.get('comments'))}{extra} · "
+                               f"{r.get('title', '')}")
         else:
             out.append("유튜브 성적을 아직 가져온 적이 없어요(성과 화면에서 '새로 받기'를 누르면 생겨요).")
         snaps = self.state.snapshots()[-6:]  # type: ignore[attr-defined]

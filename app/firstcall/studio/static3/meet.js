@@ -107,10 +107,15 @@ PAINT.meet = () => {
         title: '이 회의를 통째로 지워요(PC의 휴지통 폴더에 남아요). 확정한 방향과 회의로 만든 영상은 그대로예요',
         onclick: () => delMeeting(row.id)}, delArmed ? '한 번 더 누르면 지워요' : '회의 지우기') : null)]);
   R.sayBox.placeholder = `${name}에 대해 말해 주세요` + (other ? ` · ${other} 이야기는 ${other}방에서` : '') + ' (Enter 보내기 · Shift+Enter 줄바꿈)';
+  if (S.meetDraft && S.meetDraft.bid === S.bundle) {      // 0.7.5 성과 분석 '회의실로': 안건을 입력 칸에 넣어 둔다(보내기 전에 고칠 수 있게)
+    R.sayBox.value = S.meetDraft.text; S.meetDraft = null;
+    setTimeout(() => { R.sayBox.focus(); R.sayBox.setSelectionRange(R.sayBox.value.length, R.sayBox.value.length); }, 0);
+  }
   const msgs = (mt && mt.messages) || [];
   const atBottom = R.chat.scrollHeight - R.chat.scrollTop - R.chat.clientHeight < 80;
+  const last = msgs.length ? msgs[msgs.length - 1] : null;
   const sig = JSON.stringify([S.meetingId, S.meetingRev, msgs.length, mt && mt.busy, ms.length, S.picRef || '',
-    msgs.length ? [msgs[msgs.length - 1].at, (msgs[msgs.length - 1].done || []).length, !!msgs[msgs.length - 1].working] : 0]);
+    last ? [last.at, (last.done || []).length, !!last.working, (last.held || []).length] : 0]);
   const changed = once(R.chat, sig, () => [
     msgs.length ? msgs.map(m => {
       if (m.role !== 'user' && m.role !== 'assistant') return h('div', {class: 'mbub sys'}, m.text);
@@ -118,11 +123,16 @@ PAINT.meet = () => {
       const lines = String(m.text || '').split('\n');
       const refs = lines.filter(l => l.trim().startsWith('[참고]'));
       const body = lines.filter(l => !l.trim().startsWith('[참고]')).join('\n');
-      return h('div', {class: 'mbub ' + (m.role === 'user' ? 'me' : 'ai')}, body ? h('div', {html: rich(body)}) : null,
+      return h('div', {class: 'mbub ' + (m.role === 'user' ? 'me' : 'ai')},
+        m.via === 'jarvis' ? h('span', {class: 'tag teal', style: 'margin-bottom:6px', title: '자비스(대표님 PC의 비서)가 대표님 말을 전해 왔어요'}, '자비스로 전한 말') : null,
+        body ? h('div', {html: rich(body)}) : null,
         chatFiles(S.meetingId, S.bundle, m.files), pickButtons(m, S.bundle),
         refs.length ? h('span', {class: 'ref'}, refs.join(' ')) : null,
         m.working ? h('span', {class: 'did run'}, '말씀하신 일을 하는 중이에요…') : null,
         (m.done || []).length ? h('span', {class: 'did'}, m.done.map(x => h('span', null, x))) : null,
+        (m.held || []).length ? h('span', {class: 'row', style: 'margin-top:6px'},       /* 0.7.5 자비스로 온 말의 할 일 */
+          h('button', {type: 'button', class: 'btn sm pri', disabled: !!(mt && mt.busy), onclick: () => heldRun(m.at, true)}, '이대로 하기'),
+          h('button', {type: 'button', class: 'btn sm ghost', onclick: () => heldRun(m.at, false)}, '안 하기')) : null,
         m.role === 'assistant' && (m.effort || m.looked || m.model_note) ? h('span', {class: 'small muted', style: 'display:block;margin-top:6px;font-size:11px'},
           [m.model, m.effort ? `생각 ${m.effort}` : '', m.looked ? `찾아본 것: ${m.looked}` : ''].filter(Boolean).join(' · ')
           + (m.model_note ? ` · ${m.model_note}` : '')) : null);
@@ -217,6 +227,11 @@ async function delMeeting(mid) {
   await poll();
   if (S.meetingId) loadMeeting(true);
   paint();
+}
+/* 0.7.5: 자비스로 전해 온 말에 Claude 가 적어 둔 할 일 — 대표님이 '이대로 하기' 또는 '안 하기' */
+async function heldRun(at, run) {
+  const r = await act(() => POST(`/api/meeting/${S.meetingId}/held`, {at, run}), run ? '말씀하신 일을 시작했어요' : '하지 않기로 했어요');
+  if (r) { S.meetingRev = -1; await poll(); loadMeeting(true); }
 }
 /* 0.6.4: 회의방 생각 깊이 바꾸기(이 채널 회의방에 바로 적용) */
 async function setEffort(v) {

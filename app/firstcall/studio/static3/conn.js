@@ -32,12 +32,43 @@ MOUNT.conn = () => {
   R.cnLogin = h('section', {class: 'cnlog', 'aria-labelledby': 'login-title'});
   R.cnAlerts = h('section', {class: 'cnal', 'aria-labelledby': 'al-title'});
   R.cnOnce = h('section', {class: 'cnonce', 'aria-labelledby': 'once-title'});
+  R.cnBackup = h('section', {class: 'cnonce', 'aria-labelledby': 'bk-title'});   // 0.7.5 설정 백업
   R.cnVid = h('div', {class: 'cnvid'});
   R.cnThumb = h('div', {class: 'cnvid', id: 'thumbstyle'});      // 0.7.1 채널 썸네일 디자인
   R.gemKey = h('input', {class: 'in', type: 'password', autocomplete: 'off', placeholder: 'AI Studio 키 붙여넣기(대표님이 직접)', 'aria-label': '제미니 키'});
-  add(R.page, R.cnHead, h('div', {class: 'cnrow'}, R.cnTable, h('div', {class: 'cnside'}, R.cnLogin, R.cnAlerts)), R.cnOnce, R.cnVid, R.cnThumb);
-  loadConn(); pollNotify(); tsLoad(true);
+  add(R.page, R.cnHead, h('div', {class: 'cnrow'}, R.cnTable, h('div', {class: 'cnside'}, R.cnLogin, R.cnAlerts)), R.cnOnce, R.cnBackup, R.cnVid, R.cnThumb);
+  loadConn(); pollNotify(); tsLoad(true); loadBackup();
 };
+/* 0.7.5 설정 백업: 날마다 한 번 원드라이브(없으면 문서 폴더)에 zip. PC 전체 설정이라 대표님만 */
+async function loadBackup() {
+  if (isMember()) return;
+  try { S.backup = await GET('/api/backup'); } catch (e) { S.backup = {error: e.message || String(e), files: [], last: {}}; }
+  paint();
+}
+function paintBackup() {
+  const b = S.backup;
+  if (!b) return;
+  const last = b.last || {};
+  const kb = n => (n || 0) >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round((n || 0) / 1024))}KB`;
+  const off = b.on === false;
+  once(R.cnBackup, JSON.stringify(b), () => {
+    const dir = h('input', {class: 'in', value: b.custom ? b.folder : '', placeholder: `비우면 기본 폴더: ${b.default || ''}`, style: 'flex:1;min-width:240px', 'aria-label': '백업 폴더'});
+    return [
+      h('div', {class: 'hh'}, h('h2', {id: 'bk-title'}, '설정 백업'), h('span', null, off ? '꺼져 있어요' : '날마다 한 번 저절로 · 최근 14개까지')),
+      h('div', {class: 'onceg'}, h('div', {class: 'oi' + (last.at && !b.error ? ' ok' : '')},
+        h('span', {class: 'r1'}, h('strong', null, `${b.where || '백업 폴더'}${b.cloud ? ' · PC가 고장 나도 남아요' : ' · PC 안에만 있어요'}`),
+          h('span', {class: 'tag ' + (b.error ? 'warn' : last.at ? 'ok' : '')}, b.error ? '확인 필요' : last.at ? `마지막 ${md(last.at)} ${hm(last.at)}` : '아직 안 함')),
+        h('span', {class: 'd mono', style: 'word-break:break-all'}, b.folder || ''),
+        last.at ? h('span', {class: 'd'}, `파일 ${last.count}개 · ${kb(last.size)} · 지금 백업 ${(b.files || []).length}개`) : null,
+        b.error ? h('span', {class: 'd', style: 'color:var(--amb-t)'}, b.error) : null,
+        h('span', {class: 'row'},
+          h('button', {type: 'button', class: 'btn sm pri', onclick: () => act(() => POST('/api/backup/now').then(d => { S.backup = d; }), '설정을 백업했어요')}, '지금 백업'),
+          h('button', {type: 'button', class: 'btn sm', onclick: () => act(() => POST('/api/backup/open'), 'PC 화면에 백업 폴더를 열었어요')}, '폴더 열기(PC)'),
+          h('button', {type: 'button', class: 'btn sm ghost', onclick: () => act(() => POST('/api/backup', {on: off}).then(d => { S.backup = d; }), off ? '날마다 백업을 켰어요' : '날마다 백업을 껐어요')}, off ? '켜기' : '끄기')),
+        h('span', {class: 'row'}, dir, h('button', {type: 'button', class: 'btn sm', onclick: () => act(() => POST('/api/backup', {folder: dir.value.trim()}).then(d => { S.backup = d; }), dir.value.trim() ? '백업 폴더를 바꿨어요' : '기본 폴더로 돌렸어요')}, '폴더 바꾸기')),
+        h('span', {class: 'd small'}, '들어가는 것: 채널 설정·메모·주제표, 회의 기록, 영상 카드 기록, 방향서, 업로드 계획, 성과 숫자. 열쇠·토큰·로그인 정보와 만든 영상 파일은 넣지 않아요. 되돌릴 때는 zip 안의 "되돌리는_법.txt"를 보거나 Claude(스튜디오 방)에게 부탁하세요.')))];
+  });
+}
 PAINT.conn = () => {
   const f = document.activeElement;            // 칸에 붙여 넣는 중에는 다시 그리지 않는다(입력이 끊기지 않게)
   if (f && R.page.contains(f) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(f.tagName)) return;
@@ -75,7 +106,7 @@ PAINT.conn = () => {
       : h('p', {class: 'small sub'}, '막힌 곳이 없어요 ✅')]);
   if (isMember()) once(R.cnOnce, 'member', () => [h('div', {class: 'hh'}, h('h2', {id: 'once-title'}, 'PC 전체 설정')),
     h('p', {class: 'small sub'}, '키·자동 시작·휴대폰 알림·기기 등록 같은 PC 전체 설정은 대표님이 해요. 내 채널의 계정 연결은 새 채널 화면의 ④ 계정 연결에서 해요.')]);
-  else paintOnce();
+  else { paintOnce(); paintBackup(); }
   once(R.cnVid, JSON.stringify([S.bundle, S.state && S.state.rev, S.fonts && 1, S.armed]), () => videoSettingsCard());
   const tj = job('thumbstyle');
   if (S.tsJob && !tj) tsLoad(true);               // 견본 그리기·참고 썸네일 보기가 끝나면 새로 불러온다
@@ -591,8 +622,17 @@ function nwLink(st, bv, linkJob) {
         const r = await act(() => POST('/api/connect/instagram', {token: t}), '계정을 확인하고 있어요');
         token.value = ''; if (r) { S.nw.choicesFor = ''; setTimeout(() => { poll(); loadIgChoices(S.bundle); }, 2500); }
       }}, '연결 확인'))];
+    // 0.7.5: 인스타 계정 이름 메모(틱톡 메모처럼). 연결된 계정과 다르면 알려 주고 한 번에 맞춘다(실제로 올리는 곳은 연결된 계정)
+    const igMemo = (plats.instagram || {}).account || '';
+    const bare = s => String(s || '').trim().replace(/^@/, '').toLowerCase();
+    const differs = !!(c.instagram && link.username && igMemo && bare(igMemo) !== bare(link.username));   // 연결이 끊겼으면 옛 계정일 수 있어 견주지 않는다
+    const igAcc = h('input', {class: 'in sm', placeholder: '인스타 계정 이름 메모(예: @계정이름)', value: igMemo, style: 'flex:1;min-width:160px', 'aria-label': '인스타 계정 메모'});
+    const memo = [differs ? h('span', {class: 'd', style: 'color:var(--amb-t)'}, `계정 이름 메모(${igMemo})가 연결된 계정(@${link.username})과 달라요. 실제로 올리는 곳은 연결된 계정이에요.`) : null,
+      h('span', {class: 'row'}, igAcc,
+        h('button', {type: 'button', class: 'btn sm', onclick: () => act(() => POST('/api/settings', {platforms: {instagram: {account: igAcc.value.trim()}}}).then(() => poll()), '메모를 저장했어요')}, '메모 저장'),
+        differs ? h('button', {type: 'button', class: 'btn sm amb', onclick: () => act(() => POST('/api/settings', {platforms: {instagram: {account: '@' + link.username}}}).then(() => poll()), `메모를 @${link.username}(으)로 맞췄어요`)}, `@${link.username}(으)로 맞추기`) : null)];
     cards.push(h('div', {class: 'oi' + (c.instagram ? ' ok' : '')},
-      h('span', {class: 'r1'}, h('strong', null, '인스타그램 · 페이스북'), h('span', {class: 'tag ' + (c.instagram ? 'ok' : 'warn')}, c.instagram ? '연결됨' : '연결 필요')), body));
+      h('span', {class: 'r1'}, h('strong', null, '인스타그램 · 페이스북'), h('span', {class: 'tag ' + (c.instagram ? 'ok' : 'warn')}, c.instagram ? '연결됨' : '연결 필요')), body, memo));
   }
   if (on('tiktok')) {
     const acc = h('input', {class: 'in sm', placeholder: '틱톡 계정 이름 메모', value: (plats.tiktok || {}).account || '', style: 'flex:1;min-width:160px', 'aria-label': '틱톡 계정 메모'});

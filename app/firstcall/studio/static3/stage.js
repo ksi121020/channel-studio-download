@@ -581,6 +581,7 @@ function pfYoutube(pf) {
       l28 ? num('최근 28일 조회수', l28.views) : null, l28 ? num('최근 28일 시청 시간(분)', l28.minutes) : null,
       l28 ? num('최근 28일 구독', (l28.subs_gained || 0) - (l28.subs_lost || 0), `+${l28.subs_gained || 0} · -${l28.subs_lost || 0}`) : null]
       : h('p', {class: 'small sub', style: 'padding:4px 0'}, pf.error || "아직 숫자가 없어요. '숫자 새로 가져오기'를 누르면 우리 채널 숫자와 최근 영상 성적을 가져와요.")),
+    pfAnalysis(pf),
     h('div', {class: 'algrid'},
       h('div', {class: 'alcol'}, h('section', {class: 'alsec'}, h('h2', null, '우리가 올린 영상'),
         up.length ? up.slice().reverse().map(p => h('div', {class: 'lgi', style: 'background:var(--panel);border-color:var(--line)'},
@@ -593,6 +594,52 @@ function pfYoutube(pf) {
           rec.slice(0, 20).map(v => h('div', {class: 'tr pft'}, h('a', {href: `https://www.youtube.com/watch?v=${v.id}`, target: '_blank', rel: 'noopener', class: 'who'}, h('strong', null, v.title), h('span', null, v.short ? '쇼츠' : '롱폼')),
             h('span', {class: 'mono'}, v.published), h('span', {class: 'mono'}, Number(v.views || 0).toLocaleString('ko-KR')), h('span', {class: 'mono'}, `${v.likes || 0} · ${v.comments || 0}`))))
           : h('p', {class: 'small sub'}, '숫자를 가져오면 여기에 영상마다 조회·좋아요·댓글이 나와요.'))))];
+}
+/* 0.7.5 성과 분석: 우리가 만든 영상을 같은 모양(쇼츠·롱폼) 우리 채널 영상과 견주어 잘 된 편·덜 된 편·까닭(짐작)·회의 안건 */
+const PFA_TAG = {top: 'ok', mid: '', low: 'bad', young: 'teal', wait: '', few: ''};
+function pfAnalysis(pf) {
+  const an = pf.analysis;
+  if (!an) return null;
+  const ours = an.ours || [];
+  const cards = new Map(cardsOf(S.bundle).map(c => [c.id, c]));
+  const num = v => v === null || v === undefined ? '—' : Number(v).toLocaleString('ko-KR');
+  const days = x => [['첫날', x.d1], ['3일', x.d3], ['7일', x.d7]].filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => `${k} ${num(v)}`).join(' · ');
+  const age = x => x.mark === 'wait' ? '공개 전' : x.age === null || x.age === undefined ? '' : x.age === 0 ? '오늘 공개' : `올린 지 ${x.age}일`;
+  return h('section', {class: 'alsec pfa', 'aria-labelledby': 'pfa-title'},
+    h('div', {class: 'hh'}, h('h2', {id: 'pfa-title'}, '성과 분석 — 우리가 만든 영상'),
+      h('span', null, an.at ? `${md(an.at)} ${hm(an.at)} 숫자 · 날마다 9시가 지나면 저절로 새로 가져와요` : '날마다 9시가 지나면 숫자를 저절로 가져와요')),
+    an.wait ? h('p', {class: 'small sub'}, an.wait) : null,
+    (an.notes || []).length ? h('ul', {class: 'pfnotes'}, an.notes.map(n => h('li', null, n))) : null,
+    (an.agenda || []).length ? h('div', {class: 'pfagenda'},
+      h('p', {class: 'small sub'}, '다음 회의 안건 — 회의실로를 누르면 회의방 입력 칸에 넣어 드려요(보내기 전에 고칠 수 있어요)'),
+      an.agenda.map(a => h('div', {class: 'lgi'},
+        h('span', null, h('b', null, a.title), h('br'), h('span', {class: 'small sub'}, String(a.text || '').replace('[성과 분석 안건] ', ''))),
+        h('button', {type: 'button', class: 'btn sm pri', onclick: () => toMeeting(a.text)}, '회의실로')))) : null,
+    ours.length ? h('div', {class: 'ctbl'},
+      h('div', {class: 'th pfa'}, h('span', null, ''), h('span', null, '영상'), h('span', null, '조회'), h('span', null, '같은 모양 대비'),
+        h('span', null, '평균 시청'), h('span', null, '좋아요 · 댓글'), h('span', null, '올린 뒤 조회'), h('span', null, '짐작')),
+      ours.map(x => {
+        const c = cards.get(x.pid);
+        return h('div', {class: 'tr pfa'},
+          c && c.thumb ? h('button', {type: 'button', class: 'pfth', title: '편집실에서 열기', onclick: () => openCard(c.id, S.bundle)},
+            h('img', {alt: '', loading: 'lazy', src: fileOf(S.bundle, c.id, c.thumb, c.thumb_at)})) : h('span', {class: 'pfth'}),
+          h('a', {class: 'who', href: `https://www.youtube.com/watch?v=${x.id}`, target: '_blank', rel: 'noopener'},
+            h('strong', null, x.title), h('span', null, `${x.short ? '쇼츠' : '롱폼'} · ${age(x)}`)),
+          h('span', {class: 'mono'}, num(x.views)),
+          h('span', null, h('span', {class: 'tag ' + (PFA_TAG[x.mark] || ''), title: x.basis ? `올린 뒤 ${x.basis}일째 조회끼리 견줬어요` : ''},
+            x.vs !== null && x.vs !== undefined ? `${x.basis ? x.basis + '일째 ' : ''}${x.vs.toFixed(1)}배 · ${x.mark_ko}` : x.mark_ko)),
+          h('span', {class: 'mono'}, x.avg_pct !== null && x.avg_pct !== undefined ? `${x.avg_pct}%` : '—'),
+          h('span', {class: 'mono'}, `${num(x.likes)} · ${num(x.comments)}`),
+          h('span', {class: 'small'}, days(x) || '—'),
+          h('span', {class: 'small sub'}, (x.why || []).join(' / ') || '—'));
+      })) : null,
+    ours.length && !an.stats_ok ? h('p', {class: 'small sub'}, (an.stats_note ? an.stats_note + ' ' : '') + "평균 시청 비율은 유튜브가 2~3일 뒤에 줘요. 다음에 숫자를 가져올 때 채워져요.") : null,
+    ours.length ? h('p', {class: 'small sub'}, '같은 모양 대비: 올린 지 3~60일 된 우리 채널 같은 모양(쇼츠·롱폼) 영상의 가운데 조회수와 견준 값이에요(몇 년 된 영상은 조회가 오래 쌓여서 빼요). '
+      + "올린 뒤 3일째·7일째 숫자가 쌓이면 같은 날 조회끼리 견줘요('7일째'로 보여요). 1.5배 이상이면 잘 됨, 0.6배 이하면 덜 됨. 짐작은 숫자로 본 추측이라 회의에서 같이 확인해요.") : null);
+}
+function toMeeting(text) {          // 0.7.5 '회의실로': 안건을 회의방 입력 칸에 넣어 둔다(대표님이 보고 고친 뒤 보낸다)
+  S.meetDraft = {bid: S.bundle, text};
+  go('meet');
 }
 function pfPlatform(k, posts) {
   const name = PF_TABS.find(x => x[0] === k)[1];
@@ -631,4 +678,4 @@ function pfPlatform(k, posts) {
             : x.url ? h('a', {href: x.url, target: '_blank', rel: 'noopener'}, '열기') : h('span', {class: 'muted'}, '—'));
       }) : h('p', {class: 'small sub', style: 'padding:10px'}, '검사를 마친 영상이 아직 없어요.'))];
 }
-FOOT.perf = () => [['유튜브·인스타 숫자는 프로그램이 가져와요', '틱톡·블로그는 올린 기록과 주소를 모아요'], '좋은 점·고칠 점은 회의실 다음 안건으로'];
+FOOT.perf = () => [['유튜브 숫자는 날마다 9시가 지나면 저절로 가져와요', '틱톡·블로그는 올린 기록과 주소를 모아요'], '잘 된 편·덜 된 편은 회의실로 보내 다음 안건으로'];

@@ -1244,3 +1244,13 @@ body.pkopen { overflow: hidden; }
   .pkbox { max-height: 100vh; border-radius: 0; width: 100%; }
   .pklist.look { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* 0.7.5 성과 분석(우리가 만든 영상 · 찾은 점 · 회의 안건) */
+.pfnotes { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.65; color: var(--text2); }
+.pfagenda { display: flex; flex-direction: column; gap: 6px; }
+.pfagenda p { margin: 0; }
+.pfagenda .lgi { background: var(--panel); border-color: var(--line); }
+.ctbl .pfa { grid-template-columns: 54px minmax(180px, 2fr) 64px 112px 70px 84px minmax(120px, 1.1fr) minmax(170px, 2fr); min-width: 980px; }
+.pfth { width: 50px; height: 50px; border-radius: 6px; overflow: hidden; background: var(--panel2); border: 1px solid var(--line3); padding: 0; display: block; }
+button.pfth { cursor: pointer; }
+.pfth img { width: 100%; height: 100%; object-fit: cover; display: block; }

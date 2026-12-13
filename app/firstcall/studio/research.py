@@ -167,7 +167,36 @@ def own(yt: Any, analytics: Any = None, recent: int = 30) -> dict[str, Any]:
                               "subs_gained": _int(row[2]), "subs_lost": _int(row[3])}
         except Exception as e:
             info["last28_error"] = f"최근 28일 통계를 가져오지 못했어요({type(e).__name__})"
+        try:                                # 0.7.5 성과 분석: 영상마다 평균 시청 비율·구독 증가
+            info["video_stats"] = own_videos(analytics)
+        except Exception as e:
+            info["video_stats_error"] = f"영상마다 시청 비율을 가져오지 못했어요({type(e).__name__})"
     return info
+
+
+def own_videos(analytics: Any, days: int = 90) -> dict[str, dict[str, Any]]:
+    """0.7.5: 우리 채널 영상마다 평균 시청 비율·평균 시청 시간·구독 증가(최근 days 일, 조회 많은 순 50편).
+    유튜브 분석 숫자는 2~3일 늦게 나와서, 막 올린 영상은 아직 없을 수 있다."""
+    end = date.today()
+    res = analytics.reports().query(
+        ids="channel==MINE", startDate=(end - timedelta(days=days)).isoformat(), endDate=end.isoformat(),
+        metrics="views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained",
+        dimensions="video", sort="-views", maxResults=50).execute()
+    cols = [str((c or {}).get("name") or "") for c in res.get("columnHeaders") or []]
+    out: dict[str, dict[str, Any]] = {}
+    for row in res.get("rows") or []:
+        r = dict(zip(cols, row))
+        vid = str(r.get("video") or "")
+        if not vid:
+            continue
+        try:
+            pct = round(float(r.get("averageViewPercentage") or 0), 1)
+        except (TypeError, ValueError):
+            pct = 0.0
+        out[vid] = {"views": _int(r.get("views")), "minutes": _int(r.get("estimatedMinutesWatched")),
+                    "avg_sec": _int(r.get("averageViewDuration")), "avg_pct": pct,
+                    "subs": _int(r.get("subscribersGained"))}
+    return out
 
 
 # ---------------------------------------------------------------------- 4. 최근 소식
