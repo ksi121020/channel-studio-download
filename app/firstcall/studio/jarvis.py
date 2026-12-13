@@ -203,7 +203,10 @@ FIX_SCHEMA: dict[str, Any] = _obj({
     "voice_redo": {"type": "boolean", "description": "같은 목소리로 다시 읽기만 할 때(발음이 뭉개졌다·끊겼다). 목소리(사람)는 그대로다"},
     "voice_back": {"type": "boolean", "description": "'아까 목소리로·예전 목소리로 돌려 줘'처럼 바로 전에 쓰던 목소리로 되돌릴 때"},
     "speed": {"type": "number", "description": "읽는 빠르기를 정확한 값으로 바꿀 때 새 값(0.8~1.4). 그대로면 0"},
-    "thumb_text": {"type": "string", "description": "썸네일 글을 바꿔 달라고 했을 때 바라는 점(없으면 빈 글자)"},
+    "thumb_text": {"type": "string",
+                   "description": "썸네일을 바꾸거나 새로 만들어 달라고 했을 때(글·그림·배경·디자인·'다른 걸로' 모두) 바라는 점을 "
+                                  "대표님 말 그대로 짧게. 바라는 점 없이 '썸네일 다른 거 만들어 봐'면 '지금과 다른 새 썸네일'. "
+                                  "썸네일 이야기가 없으면 빈 글자"},
     "music": {"type": "string", "enum": ["", "off", "on"], "description": "배경음악을 빼라(off)·다시 넣어라(on). 그대로면 빈 글자"},
     "music_track": {"type": "string", "description": "대표님이 곡을 정확히 골라 말했을 때 그 곡의 파일 이름(곡 목록 그대로). 아니면 빈 글자"},
     "orig": {"type": "string", "enum": ["", "off", "on"],
@@ -232,11 +235,15 @@ FIX_HOW = (
     "- 고를 게 없는 일(답이 하나)은 바로 하는 칸에: 자막 말 바꾸기(lines: 그 장면의 새 말 전체를 say 에. 화면 글자만이면 show), "
     "장면 빼기(drop), 순서 바꾸기(order), 정확히 말한 화면(scenes), 붙인 사진·영상 넣기(files), 배경음악 빼기·넣기(music), "
     "곡 이름을 정확히 고른 배경음악(music_track), 원래 소리 끄기·켜기(orig), 효과음 빼기·넣기(sfx), 정확히 말한 자막 색(caption), "
-    "정확한 빠르기 값(speed), 썸네일 글(thumb_text), 예전 목소리로 되돌리기(voice_back), 같은 목소리로 다시 읽기(voice_redo).\n"
+    "정확한 빠르기 값(speed), 예전 목소리로 되돌리기(voice_back), 같은 목소리로 다시 읽기(voice_redo).\n"
     "- 고를 게 있는 일(바람만 말함)은 picks 에: 목소리를 바꾸자(더 젊게·남자 목소리로·차분하게 → voice, dir 는 높낮이), "
     "배경음악을 바꾸자(신나는 걸로·다른 곡 → music), 배경음악·원래 소리·효과음을 크게·작게(music_level·orig_level·sfx_level, "
     "dir), 자막을 크게·작게·눈에 띄게·위로(caption, aspect·dir), 한 장면 화면을 바꾸자(더 눈에 띄게·다른 그림으로 → scene, "
     "scene 번호). 프로그램이 후보를 3개쯤 실제로 만들어 대표님께 들려 드리고 보여 드린다. 대표님이 고르면 그때 영상을 다시 만든다.\n"
+    "- 썸네일을 바꾸자·새로·다른 걸로 만들어 보자(글·그림·배경·디자인 무엇이든)는 thumb_text 에 바라는 점을 대표님 말 그대로 "
+    "짧게(바라는 점 없이 '다른 거'면 '지금과 다른 새 썸네일'). 프로그램이 새 썸네일 후보를 3장쯤 실제로 만들어 보여 드리고, "
+    "대표님이 고르면 그걸로 바꾼다. 썸네일 만들기·바꾸기는 cant 가 아니다. 붙인 사진을 썸네일로 넣으라고 하면 thumb_text 가 "
+    "아니라 files(scene 0).\n"
     "- 목소리를 '더 젊게·밝게·남자로'처럼 바꾸자는 말은 voice_redo 가 아니다(voice_redo 는 같은 사람 목소리로 다시 읽을 뿐이라 "
     "젊어지지 않는다). 반드시 picks 의 voice 로.\n"
     "- 순서를 바꾸면 order 에 남는 장면을 빠짐없이 모두 적는다. 장면을 빼면서 순서도 바꾸면 drop 과 order 를 같이(order 에는 뺀 장면을 안 쓴다).\n"
@@ -1223,8 +1230,9 @@ class JarvisMixin:
 
         0.7.3(2026-12-11 대표님: "대화창에 원하는 거 넣으면 그냥 다 되게, 고를 게 있으면 3개쯤 보고 듣고 고르게"):
         - 바로 하는 것: 자막 말, 장면 빼기·순서, 정확히 말한 화면, 사진·영상 넣기, 배경음악·원래 소리·효과음 빼기·넣기,
-          곡 이름을 고른 배경음악, 정확히 말한 자막 색, 빠르기, 썸네일 글, 예전 목소리로 되돌리기, 같은 목소리로 다시 읽기.
-        - 고르는 것: 목소리·배경음악 바꾸기, 소리 크기, 자막 크기·색·높이, 한 장면 화면 → 후보를 만들어 고르기 화면으로.
+          곡 이름을 고른 배경음악, 정확히 말한 자막 색, 빠르기, 예전 목소리로 되돌리기, 같은 목소리로 다시 읽기.
+        - 고르는 것: 목소리·배경음악 바꾸기, 소리 크기, 자막 크기·색·높이, 한 장면 화면, 썸네일(0.7.8: 글만이 아니라
+          '다른 거 만들어 봐'도) → 후보를 만들어 고르기 화면으로.
         - 답은 프로그램이 실제로 한 일만 적는다(예전엔 Claude 가 '더 젊은 톤으로 다시 녹음할게요'라고 해 놓고 같은 목소리였다).
         회의방에서 말했으면(mid) 결과를 회의방에도 붙인다."""
         p = self.state.project(pid)  # type: ignore[attr-defined]
@@ -1550,11 +1558,16 @@ class JarvisMixin:
             done.append("✓ 바뀐 장면만 다시 만들어요")
         elif need_draw:
             self._visual_job(pid, "고친 장면 그림 그리기", need_draw, draw=True)  # type: ignore[attr-defined]
-        # 5) 썸네일 글(무거운 일이 끝난 뒤에) → 새 후보를 고르기로
+        # 5) 썸네일(무거운 일이 끝난 뒤에) → 새 후보를 실제로 짜고 그려서 고르기로. 고를 때만 이 영상 썸네일이 바뀐다
+        #    (0.7.8: '썸네일 다른 거 만들어 봐'에 '아직 못 해요'라고 답하던 것을 고침)
         tt = str(plan.get("thumb_text") or "").strip()
-        if tt:
-            self._then(job, lambda: self._thumbs_then_pick(pid, tt, source, mid), pid)
-            done.append("✓ 썸네일 글도 말씀대로 다시 만들어요. 다 되면 고르는 화면을 열어 드려요")
+        if tt and "footage" in p:           # 직접 찍은 영상(내 영상) 카드는 연출안이 없어 새 후보를 못 짠다: 솔직하게 알린다
+            from .picks import FOOT_THUMB
+            self._wish(pid, tt, ["내 영상 카드 썸네일 새 후보 만들기"], source)
+            done.append(f"⚠ {FOOT_THUMB} (바라신 것으로 적어 뒀어요)")
+        elif tt:
+            self._then(job, lambda: self.pick_start(pid, "thumb", tt, None, "", "", [pid], source, mid), pid)  # type: ignore[attr-defined]
+            done.append("✓ 썸네일 새 후보를 만들어요. 다 되면 고르는 화면을 열어 드려요")
         # 6) 고를 것: 후보를 실제로 만들어 고르기 화면으로(무거운 일이 있으면 끝난 뒤에)
         from .picks import KIND_KO
         for x in (plan.get("picks") or [])[:3]:
@@ -1654,11 +1667,6 @@ class JarvisMixin:
                 self._mark_changed(q)  # type: ignore[attr-defined]
             self.state.update_project(pid, put)  # type: ignore[attr-defined]
         return out
-
-    def _thumbs_then_pick(self, pid: str, text: str, source: str, mid: str) -> None:
-        """썸네일 글을 고쳐 새 후보를 만든 뒤, 후보 가운데 고르는 화면을 연다."""
-        j = self._visual_job(pid, "썸네일 고치기", None, draw=False, thumbs_only=text)  # type: ignore[attr-defined]
-        self._then(j.id, lambda: self.pick_start(pid, "thumb", text, None, "", "", [pid], source, mid), pid)  # type: ignore[attr-defined]
 
     def _then(self, job_id: str | None, fn: Any, pid: str = "") -> None:
         """작업이 끝나면(이어서 시작한 작업까지) fn 을 한 번 한다. 못 하면 그 까닭을 편집실 대화에 남긴다."""

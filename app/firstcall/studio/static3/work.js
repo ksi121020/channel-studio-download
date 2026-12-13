@@ -436,7 +436,7 @@ function thumbBox(p, pass) {
   };
   return h('div', null, h('div', {class: 'row small'}, h('b', null, '썸네일'), h('span', {class: 'muted'}, chosen === null ? `추천은 ${th.pick + 1}번이에요${th.pick_why ? ' · ' + th.pick_why : ''}` : `${chosen + 1}번으로 골랐어요`)),
     h('div', {class: 'thumbs ' + (p.shape === 'long' ? 'wide' : '')}, items.map(cell)),
-    h('p', {class: 'muted small'}, "썸네일 글자·배경을 바꾸거나 새로 만들려면 '이 영상 고치기'에 말씀하세요(예: 썸네일 글 더 세게). " +
+    h('p', {class: 'muted small'}, "썸네일 글자·배경을 바꾸거나 새로 만들려면 '이 영상 고치기'에 말씀하세요(예: 썸네일 다른 거 만들어 봐 · 썸네일 글 더 세게). " +
       "고르신 디자인과 고쳐 달라고 하신 말은 이 채널 썸네일 규칙으로 배워요(연결 센터 › 썸네일 디자인)."));
 }
 /* 0.7.6: 쇼츠 맨 앞에 붙일 썸네일 초(채널 설정 · 0 이면 끔). 롱폼은 늘 0 */

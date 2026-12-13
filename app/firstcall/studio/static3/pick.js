@@ -1,7 +1,8 @@
 /* 채널 스튜디오 0.7.3 · 고르기 화면(목소리·배경음악·소리 크기·자막 모양·장면 화면·썸네일)
    대화창(편집실·회의방·실시간 화면)에 "목소리 더 젊게", "음악 신나는 걸로", "자막 크게"처럼 말씀하시면
    프로그램이 후보를 3개쯤 실제로 만들어 두고, 다 되면 이 화면이 열려요. 듣고(보고) 고르시면 그걸로 영상을 다시 만들어요.
-   (2026-12-11 대표님: "3개 정도 뽑아서 그 페이지로 옮겨서 듣게 하고 선택하게 하면 그걸로 영상 만들면 되잖아") */
+   (2026-12-11 대표님: "3개 정도 뽑아서 그 페이지로 옮겨서 듣게 하고 선택하게 하면 그걸로 영상 만들면 되잖아")
+   0.7.8: 썸네일은 새 후보를 실제로 짜고 그려서 보여 드려요('다른 후보 보기'도 진짜 새 후보). 고르시면 그 썸네일로 바꿔요. */
 'use strict';
 
 const PK = {el: null, bid: '', ref: '', id: '', k: null, timer: 0, busy: false, targets: null};
@@ -110,7 +111,8 @@ function pickPaint() {
   let body;
   if (k.status === 'making') {
     body = h('div', {class: 'pkwait'}, h('span', {class: 'spin', 'aria-hidden': 'true'}),
-      h('p', null, `${k.kind_ko} 후보를 실제로 만드는 중이에요. ${listen ? '목소리·소리는 읽히고 섞는 데 30초~1분쯤' : '그림으로 만드는 데 30초쯤'} 걸려요.`),
+      h('p', null, `${k.kind_ko} 후보를 실제로 만드는 중이에요. ${listen ? '목소리·소리는 읽히고 섞는 데 30초~1분쯤'
+        : k.kind === 'thumb' ? '썸네일은 새로 짜고 그리는 데 1~2분쯤' : '그림으로 만드는 데 30초쯤'} 걸려요.`),
       h('p', {class: 'muted small'}, '이 화면을 닫아도 돼요. 다 되면 대화창에 "고르기" 단추가 생겨요.'));
   } else if (k.status === 'failed') {
     body = h('p', {class: 'pkwarn'}, `후보를 만들지 못했어요: ${k.note || ''}`);
@@ -160,7 +162,7 @@ async function pickChoose(i) {
   try {
     const targets = PK.k && PK.k.kind === 'voice' ? [...(PK.targets || [])] : undefined;
     await POST(`/api/picks/${PK.ref}/${PK.id}/choose`, {option: i, targets}, PK.bid);
-    toast('골랐어요. 그걸로 영상을 다시 만들어요', 'ok');
+    toast(PK.k && PK.k.kind === 'thumb' ? '골랐어요. 이 썸네일로 바꿨어요' : '골랐어요. 그걸로 영상을 다시 만들어요', 'ok');
     closePick();
     poll();
   } catch (e) { toast(e.message || String(e), 'bad'); }

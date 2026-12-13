@@ -6,7 +6,7 @@
 
 고르기 하나(pick)는 영상 카드(p["picks"]) 또는 회의(m["picks"])에 남는다. 후보 소리·그림은 output/{번호}/pick/ 에 둔다.
   kind     voice(목소리) · music(배경음악 곡) · music_level·orig_level·sfx_level(소리 크기) · caption(자막 모양)
-           · scene(한 장면의 화면) · thumb(썸네일)
+           · scene(한 장면의 화면) · thumb(썸네일: 0.7.8부터 새 후보를 실제로 짜고 그려서, 고를 때만 이 영상 썸네일을 바꾼다)
   status   making(만드는 중) → ready(고르기) → chosen(골랐다) / skipped(그대로 두기) / failed
   options  [{label, desc, file(소리)·image(그림), value}] · current: 지금 것(같은 모양으로 비교)
 고르기가 다 되면 대화(편집실, 회의방에서 말했으면 회의방에도)에 '고르기' 단추가 달린 말이 붙고, 화면이 고르기 화면을 연다.
@@ -26,10 +26,12 @@ from typing import Any
 from .. import look as LK
 from .. import media, motion, render2, sfx
 from .. import pitch as PT
+from .. import thumbs as T
 from ..director import WEB_TEMPLATES
 from . import edits as E
 from . import footclip as FC
 from . import production as P
+from . import thumbstyle as TS
 from . import visual as V
 from .jobs import Job
 from .research import _S, _obj, _strs
@@ -44,6 +46,10 @@ LISTEN = ("voice", "music", "music_level", "orig_level", "sfx_level")       # �
 SAMPLE_CHARS = 110                 # 목소리 후보가 읽을 글자 수(대본 앞부분, 문장 단위)
 PREVIEW_SECONDS = 18.0             # 음악·소리 크기 미리 듣기 길이
 VOICE_TRY = 8                      # 목소리 후보를 몇 개까지 견줘 보는지(미리듣기 소리로 높낮이를 잰다)
+THUMB_NEW = "지금과 다른 새 썸네일"   # 0.7.8: 바라는 점 없이 '썸네일 다른 거 만들어 봐'라고 했을 때의 바람
+OWN_THUMB_SRC = ("회의 그림", "붙인 사진")   # 대표님이 넣은 썸네일(production.py 와 같은 기준): 새 후보로 바꿔도 남긴다
+# 직접 찍은 영상(내 영상) 카드는 연출안이 없어(썸네일 = 영상 장면 2장) 새 후보를 짤 수 없다. 엉뚱한 까닭 대신 이렇게 알린다
+FOOT_THUMB = "직접 찍은 영상(내 영상) 카드는 아직 썸네일 새 후보를 못 만들어요. 검수 칸의 썸네일 후보 가운데 골라 주세요"
 
 VOICE_RANK_SCHEMA: dict[str, Any] = _obj({
     "picks": {"type": "array", "description": "바람에 맞는 목소리(가장 맞는 것부터, 최대 8개)",
@@ -87,6 +93,21 @@ def _to_mp3(src: Path, dst: Path, start: float = 0.0, dur: float = 0.0) -> Path:
     cmd += ["-i", str(src), "-vn", "-ac", "2", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "128k", str(dst)]
     media.run_ffmpeg(cmd)
     return dst
+
+
+def _thumb_key(it: dict[str, Any]) -> str:
+    """'다른 후보 보기'에서 다시 내지 말라고 연출 감독에게 알려 줄 썸네일 한 줄(글 · 디자인 · 바탕)."""
+    text = " / ".join(x.strip() for x in str(it.get("text") or "").replace("*", "").splitlines() if x.strip())
+    design = str(it.get("design") or "")
+    bits = [f"글 '{text}'" if text else "", T.name_of(design) if design else "", str(it.get("src") or "")]
+    return " · ".join(x for x in bits if x)[:160]
+
+
+def _thumb_desc(it: dict[str, Any], why: bool = False) -> str:
+    """고르기 화면에 보일 썸네일 설명(디자인 · 바탕 · 까닭)."""
+    design = str(it.get("design") or "")
+    bits = [T.name_of(design) if design else "", str(it.get("src") or ""), str(it.get("why") or "").strip() if why else ""]
+    return " · ".join(x for x in bits if x)[:200]
 
 
 def sample_line(script: dict[str, Any] | None) -> tuple[str, int]:
@@ -198,6 +219,8 @@ class PickMixin:
             p = holder
             if P.uploaded(p):
                 raise StudioError("이미 예약 업로드한 영상이에요. 유튜브에서 고쳐 주세요.")
+            if kind == "thumb" and "footage" in p:
+                raise StudioError(FOOT_THUMB + ".")
             if kind != "voice" and not (isinstance(p.get("voice"), dict) and p.get("direction")):
                 raise StudioError("목소리와 장면(연출안)이 생긴 뒤에 고를 수 있어요.")
             if kind == "orig_level" and not E.foot_scenes(p.get("direction")):
@@ -206,8 +229,7 @@ class PickMixin:
                 n = len((p.get("direction") or {}).get("scenes") or [])
                 if scene is None or not 0 <= int(scene) < n:
                     raise StudioError("몇 번 장면을 바꿀지 말씀해 주세요.")
-            if kind == "thumb" and not ((p.get("thumbs") or {}).get("items")):
-                raise StudioError("썸네일 후보가 아직 없어요.")
+            # 0.7.8: 썸네일은 새 후보를 짜서 만든다(이미 있는 후보가 없어도 된다)
         elif kind != "voice":
             raise StudioError("영상을 정해서 말씀해 주세요(어느 영상의 무엇을 바꿀지).")
         if targets is None:
@@ -248,6 +270,8 @@ class PickMixin:
             n = len(k.get("options") or [])
             how = "듣고" if kind in LISTEN else "보고"
             self._tell(ref, rec["mid"],
+                       f"👀 썸네일 새 후보 {n}개를 만들었어요. 고르기 화면에서 보고 골라 주세요. 고르시면 그 썸네일로 바꿔요."
+                       if kind == "thumb" else
                        f"🎧 {KIND_KO[kind]} 후보 {n}개를 만들었어요. 고르기 화면에서 {how} 골라 주세요. 고르시면 그걸로 영상을 다시 만들어요."
                        if kind in LISTEN else
                        f"👀 {KIND_KO[kind]} 후보 {n}개를 만들었어요. 고르기 화면에서 {how} 골라 주세요. 고르시면 그걸로 영상을 다시 만들어요.",
@@ -278,7 +302,8 @@ class PickMixin:
         if not out.get("options"):
             raise StudioError(out.get("note") or "고를 만한 후보를 찾지 못했어요")
         self._pick_put(ref, pick_id, status="ready", options=out["options"], current=out.get("current"),
-                       note=out.get("note", ""), ready_at=now_iso())
+                       note=out.get("note", ""), ready_at=now_iso(),
+                       **({"made": out["made"]} if out.get("made") else {}))   # 0.7.8 썸네일: 고르면 쓸 새 후보 묶음
 
     # ---------------------------------------------------------------- 목소리
     def _voice_targets(self) -> list[str]:
@@ -750,16 +775,59 @@ class PickMixin:
                                       "say": str(sc[i].get("say") or "") if i < len(sc) else ""}})
         return {"options": options, "current": current}
 
-    # ---------------------------------------------------------------- 썸네일(이미 만든 후보 가운데)
+    # ---------------------------------------------------------------- 썸네일(새 후보를 실제로 짜고 그려서)
     def _make_thumb(self, ref: str, k: dict[str, Any], job: Job) -> dict[str, Any]:
+        """0.7.8(2026-12-13 대표님: 편집실에 '썸네일 다른거 만들어봐'라고 했더니 '아직 못 해요'라고 답했다 → "고쳐줘"):
+        연출 감독에게 썸네일 후보만 새로 짜게 하고(장면은 그대로) 실제로 그려서 보여 드린다. 이 영상 썸네일은 대표님이
+        고를 때 바꾼다('그대로 둘게요'면 아무것도 안 바뀐다). '다른 후보 보기'는 이미 보여 드린 후보를 빼고 또 새로 짠다.
+        0.7.3~0.7.7 에는 이미 만든 후보를 다시 보여 주기만 해서 '다른 후보 보기'를 눌러도 같은 썸네일이 나왔다."""
         p = self.state.project(ref)  # type: ignore[attr-defined]
+        app = self.app(job)  # type: ignore[attr-defined]
         th = p.get("thumbs") or {}
-        items = [x for x in th.get("items") or [] if isinstance(x, dict) and x.get("file")]
-        chosen = th.get("chosen") if isinstance(th.get("chosen"), int) else th.get("pick")
-        options = [{"label": f"{n + 1}번 썸네일", "desc": str(x.get("src") or ""), "image": str(x["file"]),
-                    "value": {"key": str(x["file"]), "index": n}} for n, x in enumerate(items)]
-        cur = items[chosen] if isinstance(chosen, int) and 0 <= chosen < len(items) else None
-        return {"options": options, "current": {"label": "지금 고른 썸네일", "image": str(cur["file"])} if cur else None}
+        old = [x for x in th.get("items") or [] if isinstance(x, dict) and x.get("file")]
+        ci = th.get("chosen") if isinstance(th.get("chosen"), int) else th.get("pick")
+        cur = old[ci] if isinstance(ci, int) and 0 <= ci < len(old) else None
+        want = " ".join(str(k.get("want") or "").split())[:300] or THUMB_NEW
+        seen = [str(x) for x in k.get("exclude") or [] if str(x).strip()]
+        job.step(0.1, "썸네일 새 후보를 짜는 중이에요")
+        ask = ("썸네일만 새로 짜 줘. 장면은 하나도 바꾸지 마. 지난 연출안의 썸네일 후보와 글·그림이 겹치지 않는 새 후보로"
+               + ("" if want == THUMB_NEW else f". 대표님 바람: {want}")
+               + (". 이미 보여 드린 후보라 다시 내면 안 되는 것: " + " / ".join(seen[-9:]) if seen else ""))
+        d = copy.deepcopy(p["direction"])
+        nd = V.plan_direction(app, p["script"], V.shape_of(p), ask, d)
+        plan = [t for t in nd.get("thumbs") or [] if isinstance(t, dict)]
+        if not plan:
+            raise StudioError("썸네일 후보를 짜지 못했어요")
+        d["thumbs"], d["pick"], d["pick_why"] = plan, int(nd.get("pick") or 0), str(nd.get("pick_why") or "")
+        v = p.get("voice") or {}
+        made = V.make_thumbs(app, p, P.work_dir(app, p["id"]), d, [(float(a), float(b)) for a, b in v.get("spans") or []],
+                             float(v.get("total") or 0), lambda t: job.step(note=t))
+        new = [x for x in made.get("items") or [] if isinstance(x, dict) and x.get("file")]
+        errors = [str(e) for e in made.get("errors") or [] if str(e).strip()]
+        if not new:
+            raise StudioError(" · ".join(errors)[:200] or "썸네일 후보를 만들지 못했어요")
+        rec = int(made.get("pick") or 0)
+        options = [{"label": f"새 {n + 1}번" + (" (추천)" if n == rec else ""), "desc": _thumb_desc(it, why=True),
+                    "image": str(it["file"]), "value": {"key": _thumb_key(it), "index": n, "new": True}}
+                   for n, it in enumerate(new)]
+        current = ({"label": "지금 고른 썸네일" if isinstance(th.get("chosen"), int) else "지금 쓰는 썸네일(추천)",
+                    "desc": _thumb_desc(cur), "image": str(cur["file"])} if cur else None)
+        if want != THUMB_NEW and not seen:        # 처음 말씀하신 바람에서만 배운다('다른 후보 보기'는 같은 바람이라)
+            self._thumb_learn(app, ref, want, job)
+        return {"options": options, "current": current, "note": " · ".join(errors)[:300],
+                "made": {"plan": plan, "plan_pick": d["pick"], "pick_why": d["pick_why"], "items": new, "pick": rec}}
+
+    def _thumb_learn(self, app: Any, ref: str, want: str, job: Job) -> None:
+        """썸네일 바람에서 '앞으로도' 지킬 취향만 이 채널 썸네일 규칙으로 배운다(0.7.1과 같이). 못 배워도 후보는 그대로."""
+        try:
+            TS.record_ask(self.paths.data, ref, want)  # type: ignore[attr-defined]
+            before = TS.load(self.paths.data)["rules"]  # type: ignore[attr-defined]
+            after = TS.learn(app.brain, self.paths.data, want)  # type: ignore[attr-defined]
+        except Exception:
+            return
+        added = [r for r in after if r not in before]
+        if added:
+            job.step(note="이 채널 썸네일 규칙에 더했어요: " + " · ".join(added[:3]))
 
     # ================================================================== 고르기
     def pick_choose(self, ref: str, pick_id: str, index: int, targets: list[str] | None = None) -> dict[str, Any]:
@@ -789,20 +857,49 @@ class PickMixin:
             if busy is not None:
                 # 만드는 중인 작업이 끝날 때 연출안을 통째로 저장하므로, 지금 바꾸면 덮어써진다. 끝난 뒤에 바꾼다
                 def later(kind: str = kind, val: dict[str, Any] = val, opt: dict[str, Any] = opt) -> None:
-                    done = (self._choose_thumb(pid, val, opt) if kind == "thumb" else self._choose_look(pid, kind, k, val, opt))
+                    done = (self._choose_thumb(pid, val, opt, k) if kind == "thumb" else self._choose_look(pid, kind, k, val, opt))
                     self._tell(ref, mid, "\n".join(done), **extra)
                 self._then(busy.id, later, pid)  # type: ignore[attr-defined]
                 self._pick_put(ref, pick_id, status="chosen", chosen=int(index), chosen_at=now_iso())
-                self._tell(ref, mid, f"⏳ '{opt.get('label')}'(으)로 골랐어요. 지금 하던 작업이 끝나면 바로 바꿔서 다시 만들어요")
+                self._tell(ref, mid, f"⏳ '{opt.get('label')}'(으)로 골랐어요. 지금 하던 작업이 끝나면 바로 "
+                           + ("바꿔요" if kind == "thumb" else "바꿔서 다시 만들어요"))
                 return self.pick_get(ref, pick_id)
-            lines = self._choose_thumb(pid, val, opt) if kind == "thumb" else self._choose_look(pid, kind, k, val, opt)
+            lines = self._choose_thumb(pid, val, opt, k) if kind == "thumb" else self._choose_look(pid, kind, k, val, opt)
         self._pick_put(ref, pick_id, status="chosen", chosen=int(index), chosen_at=now_iso())
         self._tell(ref, mid, "\n".join(lines), **extra)
         return self.pick_get(ref, pick_id)
 
-    def _choose_thumb(self, pid: str, val: dict[str, Any], opt: dict[str, Any]) -> list[str]:
-        self.thumb_choose(pid, int(val.get("index") or 0))  # type: ignore[attr-defined]
-        return [f"✓ 썸네일을 '{opt.get('label')}'(으)로 골랐어요"]
+    def _choose_thumb(self, pid: str, val: dict[str, Any], opt: dict[str, Any],
+                      k: dict[str, Any] | None = None) -> list[str]:
+        made = (k or {}).get("made") if val.get("new") else None
+        if not isinstance(made, dict):           # 0.7.7까지 만든 고르기(이미 있던 후보 가운데서 고르기)
+            self.thumb_choose(pid, int(val.get("index") or 0))  # type: ignore[attr-defined]
+            return [f"✓ 썸네일을 '{opt.get('label')}'(으)로 골랐어요"]
+        # 0.7.8: 새로 만든 후보를 고르면 이 영상 썸네일 후보를 새 후보로 바꾸고 고른 것을 쓴다
+        i = int(val.get("index") or 0)
+        items = [copy.deepcopy(x) for x in made.get("items") or [] if isinstance(x, dict) and x.get("file")]
+        work = self.paths.output / pid  # type: ignore[attr-defined]
+        if not 0 <= i < len(items) or not (work / str(items[i]["file"])).is_file():
+            raise StudioError("고른 썸네일 파일을 찾지 못했어요. '썸네일 다른 거 만들어 줘'라고 다시 말씀해 주세요.")
+        pick = int(made.get("pick") or 0)
+        pick = pick if 0 <= pick < len(items) else 0
+        why = str(made.get("pick_why") or "")
+
+        def put(q: dict[str, Any]) -> None:
+            files = {str(x["file"]) for x in items}
+            # 대표님이 넣은 썸네일(회의 그림·붙인 사진)은 남긴다(영상을 다시 만들 때와 같이)
+            mine = [copy.deepcopy(x) for x in (q.get("thumbs") or {}).get("items") or []
+                    if isinstance(x, dict) and x.get("src") in OWN_THUMB_SRC and str(x.get("file") or "") not in files
+                    and (work / str(x.get("file") or "")).is_file()]
+            d = q.get("direction")
+            if isinstance(d, dict):              # 영상을 다시 만들어도 이 새 후보들로 썸네일을 만든다(고른 것 그대로)
+                d["thumbs"] = copy.deepcopy(made.get("plan") or [])
+                d["pick"], d["pick_why"] = int(made.get("plan_pick") or 0), why
+            q["thumbs"] = {"items": items + mine, "pick": pick, "pick_why": why, "chosen": None, "errors": [],
+                           "at": now_iso()}
+        self.state.update_project(pid, put)  # type: ignore[attr-defined]
+        self.thumb_choose(pid, i)  # type: ignore[attr-defined]
+        return [f"✓ 썸네일을 새로 만든 {i + 1}번으로 바꿨어요(검수 칸의 썸네일 후보도 새 후보로 바뀌었어요)"]
 
     def _rebuild(self, pid: str, need_draw: list[int] | None = None) -> str:
         """바뀐 장면만 다시 만든다. 이 영상에 하던 작업이 있으면 끝난 뒤에. 돌려주는 값: 작업 번호(없으면 빈 글)."""

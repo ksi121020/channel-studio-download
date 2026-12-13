@@ -1,6 +1,7 @@
 /* 채널 스튜디오 0.5.1 · 편집실(시안 3안 '편집실 — 언제든 열어서 캡컷처럼 고치기')
    왼쪽: 재료(기획·대본·목소리·편집·검사·올리기·설정) — 예전 작업 카드 기능을 그대로 넣었다
    가운데: 미리 보기(영상·장면 그림, 가림 영역, 장면 넘기기) + 0.6.3 '이 영상 고치기' 대화(사진·영상 붙이기) / 오른쪽: 고른 장면 속성
+   (0.7.7: 대화가 길어져도 영상이 작아지지 않게 — 넓으면 쇼츠는 영상 옆에 대화, 아니면 대화 목록 높이 고정)
    아래: 터지는 공식에서 온 편집 규칙, 타임라인(효과음·자막·영상·목소리 파형·음악). work.js 다음에 읽는다. */
 'use strict';
 const ED = {waves: new Map(), viral: {}};
@@ -57,10 +58,13 @@ MOUNT.card = () => {
   R.edTrend = h('section', {class: 'edtrend', 'aria-labelledby': 'trend-title'});
   R.edTl = h('section', {class: 'edtl', 'aria-labelledby': 'tl-title'});
   R.edVideo = null; R.edVideoKey = '';
+  /* 0.7.7(대표님: "편집실에서 대화하고나면 영상볼수있는게 작아지거든?"): 영상 · 단추 · 고치기 대화를 한 칸(edpin)에 묶는다.
+     가운데 칸이 넓으면 쇼츠는 영상 왼쪽 · 대화 오른쪽(app.css 0.7.7), 아니면 예전처럼 아래로 쌓되 대화 목록 높이는 고정 */
+  R.edPin = h('div', {class: 'edpin'}, R.edFrame, R.edCtl, R.edTalk);
   add(R.page, R.edHead,
     h('div', {class: 'edmain'},
       h('section', {class: 'edmat', 'aria-label': '재료'}, R.edRail, R.edPanel),
-      h('section', {class: 'edprev', 'aria-label': '미리 보기'}, R.edFrame, R.edCtl, R.edTalk),
+      h('section', {class: 'edprev', 'aria-label': '미리 보기'}, R.edPin),
       R.edIns),
     R.edTrend, R.edTl);
 };
@@ -180,6 +184,7 @@ function edFrame(p) {
   const b = p.board || {};
   const i = S.card.scene;
   const key = v ? `v:${v.file}:${v.at}` : `i:${(b.files || [])[i ?? 0] || ''}:${b.at}`;
+  if (R.edPin) R.edPin.classList.toggle('v', !wide);   // 0.7.7: 세로 영상(쇼츠)이면 넓은 화면에서 영상 옆에 대화
   if (R.edVideoKey !== key || !R.edFrame.firstChild) {
     R.edVideoKey = key;
     const box = h('div', {class: 'edfr' + (wide ? ' wide' : '')});
